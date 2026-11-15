@@ -2,7 +2,7 @@
 >
 > Para executar os testes atuais, use `npm ci` e `npm test`. Os testes de navegador requerem Chromium em `/usr/bin/chromium`; use `CHROMIUM_PATH=/caminho/para/chromium npm test` se necessário. Não é preciso instalar um navegador para executar o jogo.
 
-Na tela inicial, em **Configurações → Jogo e Dados**, é possível baixar os dados deste navegador ou restaurar a jornada principal de um arquivo exportado pelo jogo. A restauração pede confirmação, guarda uma cópia local da jornada anterior e recarrega o jogo. Ela não importa os slots nem corrige arquivos ilegíveis; guarde o arquivo baixado em outro lugar para não depender apenas do navegador.
+Na tela inicial, em **Configurações → Jogo e Dados**, é possível baixar os dados deste navegador ou restaurar a jornada principal ou uma cópia de recuperação legível de um arquivo exportado pelo jogo. A restauração pede confirmação, guarda uma cópia local da jornada anterior e recarrega o jogo. Ela não importa os slots nem corrige arquivos ilegíveis; guarde o arquivo baixado em outro lugar para não depender apenas do navegador.
 
 # Penitente — servidor V7 / cliente R9.1
 

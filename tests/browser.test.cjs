@@ -118,6 +118,15 @@ test('save com JSON válido mas estrutura interna inválida é preservado',async
   const backups=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith(SAVE_KEY+'-recuperacao-')).map(k=>localStorage.getItem(k)));
   assert.deepEqual(backups,[raw]);await page.close();
 });
+test('índice inválido de área não impede a capa nem sobrescreve a cópia de recuperação',async()=>{
+  const page=await browser.newPage(),raw=JSON.stringify({level:7,prog:{started:true,area:'desconhecida'}}),errors=[];
+  await page.addInitScript(value=>localStorage.setItem('penitente-inferno-eterno-v1',value),raw);
+  await page.route('https://cdn.socket.io/**',route=>route.abort());page.on('pageerror',e=>errors.push(e.message));await page.goto(base);
+  assert.match(await page.locator('[role="alert"]').innerText(),/cópia foi guardada/);
+  assert.equal(await page.locator('[data-act="new-start"]').count(),1);
+  assert.ok(await page.evaluate(value=>Object.keys(localStorage).some(k=>k.startsWith(SAVE_KEY+'-recuperacao-')&&localStorage.getItem(k)===value),raw));
+  assert.deepEqual(errors,[]);await page.close();
+});
 test('slot com progresso interno inválido fica protegido contra carregamento e escrita',async()=>{
   const page=await browser.newPage(),raw=JSON.stringify([{data:{prog:{started:true},owned:'equipamento'},level:9}]);
   await page.addInitScript(value=>localStorage.setItem('penitente-inferno-eterno-slots-v1',value),raw);
@@ -181,6 +190,21 @@ test('restauração rejeita arquivo incompatível sem tocar nos dados',async()=>
   await (await chooser).setFiles({name:'invalido.json',mimeType:'application/json',buffer:Buffer.from('{"formato":1}')});
   await page.waitForTimeout(100);assert.equal(await page.locator('[data-act="restore-save-confirm"]').count(),0);
   assert.equal(await page.evaluate(()=>localStorage.getItem(SAVE_KEY)),before);await page.close();
+});
+test('arquivo com jornada danificada permite escolher uma cópia de recuperação legível',async()=>{
+  const page=await newPage();const key='penitente-inferno-eterno-v1';
+  const recovered={v:2,level:8,coins:143,prog:{started:true,area:2}};
+  const older={v:2,level:4,coins:22,prog:{started:true,area:0}};
+  const dados={[key]:'{danificado',[key+'-recuperacao-200']:JSON.stringify(recovered),[key+'-recuperacao-100']:JSON.stringify(older)};
+  await page.locator('[data-act="opts-title"]').click();await page.locator('[data-act="opts-go"][data-id="game"]').click();
+  const chooser=page.waitForEvent('filechooser');await page.locator('[data-act="restore-save"]').click();
+  await (await chooser).setFiles({name:'dados.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({jogo:'Penitente: Inferno Eterno',formato:1,dados}))});
+  assert.equal(await page.locator('[data-act="restore-save-choice"]').count(),2);
+  await page.locator('[data-act="restore-save-choice"]').filter({hasText:'recuperação 200'}).click();
+  assert.match(await page.locator('#modalBox').innerText(),/Nível 8/);
+  const reload=page.waitForEvent('load');await page.locator('[data-act="restore-save-confirm"]').click();await reload;
+  assert.deepEqual(await page.evaluate(()=>({level:SAVE.level,coins:SAVE.coins,area:SAVE.prog.area})),{level:8,coins:143,area:2});
+  await page.close();
 });
 test('pausa abre mapa e permite navegar pelas abas principais do Arsenal',async()=>{
   const page=await newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));

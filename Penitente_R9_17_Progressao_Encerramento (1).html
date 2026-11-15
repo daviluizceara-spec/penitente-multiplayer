@@ -824,9 +824,13 @@ const defaultSave=()=>({v:2,coins:0,xp:0,level:1,skillPoints:0,souls:0,bestiary:
 function validSaveShape(o){
   const obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
   const optionalObject=(x,k)=>x[k]==null||obj(x[k]);
+  const numbers=(x,keys)=>keys.every(k=>!(k in x)||(typeof x[k]==='number'&&Number.isFinite(x[k])));
   if(!obj(o)||!['upg','gear','settings','stats','skills','stages','prog','bestiary'].every(k=>optionalObject(o,k)))return false;
   if(!['owned','lore'].every(k=>o[k]==null||Array.isArray(o[k])))return false;
+  if(!numbers(o,['level','coins','xp','skillPoints','souls','score'])||('level'in o&&!Number.isInteger(o.level)))return false;
   if(o.prog&&!['bossDone','midDone','talked','secrets','secretDone','sectors','sectorDone','freedSouls'].every(k=>optionalObject(o.prog,k)))return false;
+  if(o.prog&&(!numbers(o.prog,['area','cpx','ng','time'])||('area'in o.prog&&!Number.isInteger(o.prog.area))||!optionalObject(o.prog,'campaign2')))return false;
+  if(o.prog?.campaign2&&(!numbers(o.prog.campaign2,['area'])||('area'in o.prog.campaign2&&!Number.isInteger(o.prog.campaign2.area))))return false;
   return true;
 }
 function loadSave(rawOv){
@@ -14828,10 +14832,19 @@ function exportSaveData(){
     const link=document.createElement('a');link.href=url;link.download='penitente-dados.json';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch(_){toast('Não foi possível baixar os dados deste navegador')}
 }
-let pendingSaveRestore=null;
+let pendingSaveRestore=null,saveRestoreCandidates=[];
+function showSaveRestoreChoice(){
+  const rows=saveRestoreCandidates.map((item,i)=>`<button class="btn ${i?'':'hot'}" data-act="restore-save-choice" data-id="${i}">${esc(item.label)} · Nível ${esc(item.level)}</button>`).join('');
+  openModal(`<h2>Escolher jornada</h2><p class="muted">Estas jornadas do arquivo puderam ser lidas. Escolha uma para conferir antes de restaurar.</p><div class="card">${rows}</div><button class="btn" data-act="close">Cancelar</button>`);
+}
+function selectSaveRestore(i){
+  const item=saveRestoreCandidates[i];if(!item||scene!=='title')return;
+  pendingSaveRestore=item.raw;
+  confirmBox('Restaurar jornada',`${esc(item.label)} · Nível ${esc(item.level)}. A jornada principal será substituída e o jogo será recarregado. Uma cópia da jornada atual será guardada neste navegador. Os slots não serão alterados.`,'Restaurar','restore-save-confirm',true);
+}
 function chooseSaveRestore(){
   if(scene!=='title')return;
-  pendingSaveRestore=null;
+  pendingSaveRestore=null;saveRestoreCandidates=[];
   const input=document.createElement('input');input.type='file';input.accept='application/json,.json';
   input.addEventListener('change',async()=>{
     const file=input.files&&input.files[0];if(!file)return;
@@ -14839,10 +14852,15 @@ function chooseSaveRestore(){
       if(file.size>10*1024*1024)throw new Error('Arquivo grande demais');
       const bundle=JSON.parse(await file.text());
       if(!bundle||bundle.jogo!=='Penitente: Inferno Eterno'||bundle.formato!==1||!bundle.dados||typeof bundle.dados!=='object')throw new Error('Arquivo incompatível');
-      const raw=bundle.dados[SAVE_KEY],data=typeof raw==='string'?JSON.parse(raw):null;
-      if(!validSaveShape(data)||(!data.prog&&!data.stages))throw new Error('Jornada inválida');
-      pendingSaveRestore=raw;
-      confirmBox('Restaurar jornada','A jornada principal será substituída e o jogo será recarregado. Uma cópia da jornada atual será guardada neste navegador. Os slots não serão alterados.','Restaurar','restore-save-confirm',true);
+      const keys=Object.keys(bundle.dados).filter(k=>k===SAVE_KEY||k.startsWith(SAVE_KEY+'-recuperacao-')).sort((a,b)=>a===SAVE_KEY?-1:b===SAVE_KEY?1:b.localeCompare(a));
+      for(const key of keys){
+        try{const raw=bundle.dados[key],data=typeof raw==='string'?JSON.parse(raw):null;
+          if(validSaveShape(data)&&(data.prog||data.stages))saveRestoreCandidates.push({raw,level:data.level??'?',label:key===SAVE_KEY?'Jornada principal':'Cópia de recuperação '+key.slice((SAVE_KEY+'-recuperacao-').length)});
+        }catch(_){/* Uma cópia inválida não impede a recuperação de outra. */}
+      }
+      if(!saveRestoreCandidates.length)throw new Error('Nenhuma jornada legível');
+      if(scene!=='title')return;
+      if(saveRestoreCandidates.length===1)selectSaveRestore(0);else showSaveRestoreChoice();
     }catch(_){toast('Arquivo incompatível ou jornada ilegível. Nenhum dado foi alterado.')}
   });
   input.click();
@@ -16370,6 +16388,7 @@ UI.addEventListener('click',ev=>{
     case'touch':SAVE.settings.touch=id;saveGame();Aud.play('ui');optsRefresh();updateTouchUI();break;
     case'export-save':ui();exportSaveData();break;
     case'restore-save':ui();chooseSaveRestore();break;
+    case'restore-save-choice':ui();selectSaveRestore(+id);break;
     case'restore-save-confirm':ui();restoreSaveData();break;
     case'reset':ui();confirmBox('Apagar progresso','Todo o progresso salvo será removido.','Apagar tudo','do-reset');break;
     case'do-reset':{const set=SAVE.settings;SAVE=defaultSave();SAVE.settings=set;saveGame();Aud.applyVol();closeModal();if(!elHub.hidden){if(hubFrom==='play'){R=null}hubFrom='title';toTitle()}else renderTitleScreen();toast('Progresso apagado');break}
