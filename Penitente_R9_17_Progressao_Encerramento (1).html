@@ -820,12 +820,21 @@ const defaultSave=()=>({v:2,coins:0,xp:0,level:1,skillPoints:0,souls:0,bestiary:
   stages:{},lore:[],score:0,prog:defaultProg(),
   settings:{diff:1,master:.8,music:.6,sfx:.8,shake:true,damageNumbers:false,graphics:'auto',brightness:1,touch:'auto',mute:false,keys:null,tl:{},tscale:1,top:1,padEnabled:true,padMap:null},
   stats:{kills:0,deaths:0,time:0}});
+/* Campos ausentes de versões antigas são aceitos; estruturas incompatíveis nunca viram um save vazio. */
+function validSaveShape(o){
+  const obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+  const optionalObject=(x,k)=>x[k]==null||obj(x[k]);
+  if(!obj(o)||!['upg','gear','settings','stats','skills','stages','prog','bestiary'].every(k=>optionalObject(o,k)))return false;
+  if(!['owned','lore'].every(k=>o[k]==null||Array.isArray(o[k])))return false;
+  if(o.prog&&!['bossDone','midDone','talked','secrets','secretDone','sectors','sectorDone','freedSouls'].every(k=>optionalObject(o.prog,k)))return false;
+  return true;
+}
 function loadSave(rawOv){
   const d=defaultSave();let raw;
   try{
     raw=rawOv!==undefined?rawOv:localStorage.getItem(SAVE_KEY);
     if(raw!==null&&raw!==undefined){const o=JSON.parse(raw);
-      if(!o||typeof o!=='object'||Array.isArray(o))throw new Error('Save inválido');
+      if(!validSaveShape(o))throw new Error('Save inválido');
       const out=Object.assign(d,o,{upg:Object.assign(d.upg,o.upg||{}),gear:Object.assign(d.gear,o.gear||{}),
         settings:Object.assign(d.settings,o.settings||{}),stats:Object.assign(d.stats,o.stats||{}),
         skills:o.skills||{},stages:o.stages||{},lore:o.lore||[],owned:o.owned||d.owned});
@@ -14374,7 +14383,7 @@ let slotCtx='title',slotAsk=null,slotsReadError=false;
 function slotsRead(){
   try{const raw=localStorage.getItem(SLOTS_KEY),a=raw===null?[]:JSON.parse(raw);
     // Dados desconhecidos não devem ser confundidos com slots vazios e substituídos.
-    if(!Array.isArray(a)||a.some((slot,i)=>slot!=null&&(i>=SLOT_N||typeof slot!=='object'||Array.isArray(slot)||!slot.data||typeof slot.data!=='object'||Array.isArray(slot.data))))throw new Error('Slots inválidos');
+    if(!Array.isArray(a)||a.some((slot,i)=>slot!=null&&(i>=SLOT_N||typeof slot!=='object'||Array.isArray(slot)||!validSaveShape(slot.data))))throw new Error('Slots inválidos');
     slotsReadError=false;return Array.from({length:SLOT_N},(_,i)=>a[i]||null)}
   catch(e){slotsReadError=true;return Array(SLOT_N).fill(null)}
 }
@@ -14819,6 +14828,35 @@ function exportSaveData(){
     const link=document.createElement('a');link.href=url;link.download='penitente-dados.json';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch(_){toast('Não foi possível baixar os dados deste navegador')}
 }
+let pendingSaveRestore=null;
+function chooseSaveRestore(){
+  if(scene!=='title')return;
+  pendingSaveRestore=null;
+  const input=document.createElement('input');input.type='file';input.accept='application/json,.json';
+  input.addEventListener('change',async()=>{
+    const file=input.files&&input.files[0];if(!file)return;
+    try{
+      if(file.size>10*1024*1024)throw new Error('Arquivo grande demais');
+      const bundle=JSON.parse(await file.text());
+      if(!bundle||bundle.jogo!=='Penitente: Inferno Eterno'||bundle.formato!==1||!bundle.dados||typeof bundle.dados!=='object')throw new Error('Arquivo incompatível');
+      const raw=bundle.dados[SAVE_KEY],data=typeof raw==='string'?JSON.parse(raw):null;
+      if(!validSaveShape(data)||(!data.prog&&!data.stages))throw new Error('Jornada inválida');
+      pendingSaveRestore=raw;
+      confirmBox('Restaurar jornada','A jornada principal será substituída e o jogo será recarregado. Uma cópia da jornada atual será guardada neste navegador. Os slots não serão alterados.','Restaurar','restore-save-confirm',true);
+    }catch(_){toast('Arquivo incompatível ou jornada ilegível. Nenhum dado foi alterado.')}
+  });
+  input.click();
+}
+function restoreSaveData(){
+  if(scene!=='title'||!pendingSaveRestore)return;
+  try{
+    const old=localStorage.getItem(SAVE_KEY);
+    if(old!==null){let key=SAVE_KEY+'-recuperacao-'+Date.now(),n=0;while(localStorage.getItem(key)!==null)key=SAVE_KEY+'-recuperacao-'+Date.now()+'-'+(++n);localStorage.setItem(key,old)}
+    localStorage.setItem(SAVE_KEY,pendingSaveRestore);pendingSaveRestore=null;
+    // O autosave de beforeunload ainda vê a jornada antiga até a página recarregar.
+    saveWriteBlocked=true;location.reload();
+  }catch(_){pendingSaveRestore=null;closeModal();toast('Não foi possível guardar a cópia ou restaurar a jornada.')}
+}
 function optsBody(){
   const s=SAVE.settings;
   const sl=(k,n)=>`<div class="set"><div style="display:flex;justify-content:space-between"><label for="o-${k}" class="lbl">${n}</label><span class="lbl pct">${pct(s[k])}</span></div><input id="o-${k}" type="range" min="0" max="1" step=".05" value="${s[k]}" data-set="${k}"></div>`;
@@ -14838,6 +14876,7 @@ function optsBody(){
       <label class="switch"><input id="o-shake" type="checkbox" data-chk="shake" ${s.shake?'checked':''}> Tremor de tela</label><label class="switch"><input type="checkbox" data-chk="damageNumbers" ${s.damageNumbers?'checked':''}> Mostrar números de dano</label>
       <p class="tiny muted">${storageOK?'Progresso salvo automaticamente neste navegador.':'O armazenamento deste navegador está bloqueado: o progresso não é salvo.'}</p>
       <button class="btn sm" data-act="export-save" style="align-self:flex-start">Baixar dados salvos</button><p class="tiny muted">Baixa os dados deste navegador, inclusive cópias de recuperação. Dados ilegíveis não são consertados automaticamente.</p>
+      ${optsCtx==='title'?'<button class="btn sm" data-act="restore-save" style="align-self:flex-start">Restaurar jornada de arquivo…</button><p class="tiny muted">Restaura a jornada principal de um arquivo baixado aqui. Os slots não são importados.</p>':''}
       <button class="btn sm" data-act="reset" style="align-self:flex-start">Apagar progresso</button></div>`;
     default:return`<div class="optgrid"><button class="btn optbtn" data-act="opts-go" data-id="sound">Música e Sons…<small>Geral ${pct(s.master)}${s.mute?' · silenciado':''}</small></button><button class="btn optbtn" data-act="opts-go" data-id="controls">Controles…<small>Teclado, mouse e toque</small></button><button class="btn optbtn wide" data-act="opts-go" data-id="game">Jogo e Dados…<small>Tremor de tela, apagar progresso</small></button></div>`;
   }
@@ -16330,6 +16369,8 @@ UI.addEventListener('click',ev=>{
     case'brightness-preset':if(['0.8','1','1.3'].includes(id)){SAVE.settings.brightness=Number(id);saveGame();Aud.play('ui');optsRefresh()}break;
     case'touch':SAVE.settings.touch=id;saveGame();Aud.play('ui');optsRefresh();updateTouchUI();break;
     case'export-save':ui();exportSaveData();break;
+    case'restore-save':ui();chooseSaveRestore();break;
+    case'restore-save-confirm':ui();restoreSaveData();break;
     case'reset':ui();confirmBox('Apagar progresso','Todo o progresso salvo será removido.','Apagar tudo','do-reset');break;
     case'do-reset':{const set=SAVE.settings;SAVE=defaultSave();SAVE.settings=set;saveGame();Aud.applyVol();closeModal();if(!elHub.hidden){if(hubFrom==='play'){R=null}hubFrom='title';toTitle()}else renderTitleScreen();toast('Progresso apagado');break}
     case'pause-save':ui();slotCtx='pause';slotAsk=null;openModal(slotsHTML());break;

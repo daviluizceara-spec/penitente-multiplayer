@@ -109,6 +109,25 @@ test('se a cópia de segurança falhar, o progresso original não é sobrescrito
   await page.evaluate(()=>{SAVE.coins=12;saveGame()});
   assert.equal(await page.evaluate(()=>localStorage.getItem(SAVE_KEY)),raw);await page.close();
 });
+test('save com JSON válido mas estrutura interna inválida é preservado',async()=>{
+  const page=await browser.newPage(),raw=JSON.stringify({level:7,prog:{started:true,bossDone:[]},owned:['s0']});
+  await page.addInitScript(value=>localStorage.setItem('penitente-inferno-eterno-v1',value),raw);
+  await page.route('https://cdn.socket.io/**',route=>route.abort());await page.goto(base);
+  assert.match(await page.locator('[role="alert"]').innerText(),/cópia foi guardada/);
+  await page.evaluate(()=>{SAVE.coins=12;saveGame()});
+  const backups=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith(SAVE_KEY+'-recuperacao-')).map(k=>localStorage.getItem(k)));
+  assert.deepEqual(backups,[raw]);await page.close();
+});
+test('slot com progresso interno inválido fica protegido contra carregamento e escrita',async()=>{
+  const page=await browser.newPage(),raw=JSON.stringify([{data:{prog:{started:true},owned:'equipamento'},level:9}]);
+  await page.addInitScript(value=>localStorage.setItem('penitente-inferno-eterno-slots-v1',value),raw);
+  await page.route('https://cdn.socket.io/**',route=>route.abort());await page.goto(base);
+  await page.locator('[data-act="title-slots"]').click();
+  assert.match(await page.locator('[role="alert"]').innerText(),/dados foram preservados/);
+  assert.equal(await page.locator('[data-act="slot-load"]').count(),0);
+  assert.equal(await page.evaluate(()=>slotsWrite(Array(6).fill(null))),false);
+  assert.equal(await page.evaluate(()=>localStorage.getItem(SLOTS_KEY)),raw);await page.close();
+});
 test('slots ilegíveis não são exibidos como vazios nem sobrescritos',async()=>{
   const page=await browser.newPage();const raw='{slots incompletos';
   await page.addInitScript(value=>localStorage.setItem('penitente-inferno-eterno-slots-v1',value),raw);
@@ -133,6 +152,35 @@ test('opções baixam dados originais e cópia ilegível sem alterar o armazenam
   assert.equal(bundle.dados[backup],raw);
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),backup),raw);
   await page.close();
+});
+test('restauração da jornada preserva o save anterior e não altera os slots',async()=>{
+  const original={v:2,level:5,coins:71,prog:{started:true,area:1}},imported={v:2,level:9,coins:300,prog:{started:true,area:2}};
+  const slots='[{"data":{"prog":{"started":true}},"level":3}]',page=await newPage();
+  await page.evaluate(({original,slots})=>{localStorage.setItem(SAVE_KEY,JSON.stringify(original));localStorage.setItem(SLOTS_KEY,slots)}, {original,slots});
+  await page.locator('[data-act="opts-title"]').click();await page.locator('[data-act="opts-go"][data-id="game"]').click();
+  const chooser=page.waitForEvent('filechooser');await page.locator('[data-act="restore-save"]').click();
+  await (await chooser).setFiles({name:'penitente-dados.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({jogo:'Penitente: Inferno Eterno',formato:1,dados:{'penitente-inferno-eterno-v1':JSON.stringify(imported)}}))});
+  const reload=page.waitForEvent('load');await page.locator('[data-act="restore-save-confirm"]').click();await reload;
+  const result=await page.evaluate(()=>({level:SAVE.level,coins:SAVE.coins,stored:localStorage.getItem(SAVE_KEY),slots:localStorage.getItem(SLOTS_KEY),backups:Object.keys(localStorage).filter(k=>k.startsWith(SAVE_KEY+'-recuperacao-')).map(k=>JSON.parse(localStorage.getItem(k)))}));
+  assert.equal(result.level,9,JSON.stringify(result));assert.equal(result.coins,300);assert.equal(result.slots,slots);assert.equal(result.backups.length,1);assert.equal(result.backups[0].coins,71);await page.close();
+});
+test('restauração não substitui jornada quando cópia de segurança falha',async()=>{
+  const page=await newPage({v:2,level:5,coins:71,prog:{started:true,area:1}});
+  const result=await page.evaluate(()=>{
+    const before=localStorage.getItem(SAVE_KEY),old=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(k,v){if(k.includes('-recuperacao-'))throw new Error('sem espaço');return old.call(this,k,v)};
+    pendingSaveRestore=JSON.stringify({v:2,level:9,prog:{started:true}});restoreSaveData();Storage.prototype.setItem=old;
+    return {before,after:localStorage.getItem(SAVE_KEY),pending:pendingSaveRestore};
+  });
+  assert.equal(result.after,result.before);assert.equal(result.pending,null);await page.close();
+});
+test('restauração rejeita arquivo incompatível sem tocar nos dados',async()=>{
+  const page=await newPage({v:2,level:5,coins:71,prog:{started:true,area:1}}),before=await page.evaluate(()=>localStorage.getItem(SAVE_KEY));
+  await page.locator('[data-act="opts-title"]').click();await page.locator('[data-act="opts-go"][data-id="game"]').click();
+  const chooser=page.waitForEvent('filechooser');await page.locator('[data-act="restore-save"]').click();
+  await (await chooser).setFiles({name:'invalido.json',mimeType:'application/json',buffer:Buffer.from('{"formato":1}')});
+  await page.waitForTimeout(100);assert.equal(await page.locator('[data-act="restore-save-confirm"]').count(),0);
+  assert.equal(await page.evaluate(()=>localStorage.getItem(SAVE_KEY)),before);await page.close();
 });
 test('pausa abre mapa e permite navegar pelas abas principais do Arsenal',async()=>{
   const page=await newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
