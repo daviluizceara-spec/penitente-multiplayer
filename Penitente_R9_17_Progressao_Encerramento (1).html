@@ -803,7 +803,7 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 
 /* ---------------- Salvamento ---------------- */
 const SAVE_KEY='penitente-inferno-eterno-v1';
-let storageOK=true;
+let storageOK=true, saveWriteBlocked=false, saveRecoveryNotice='';
 const defaultProg=()=>({started:false,area:0,cpx:0,bossDone:{},midDone:{},talked:{},done:false,ng:0,time:0,secrets:{},secretDone:{},sectors:{},sectorDone:{},freedSouls:{}});
 /* dificuldade do jogo: Penitente é o equilíbrio original (padrão) */
 const GAME_DIFF=[
@@ -818,14 +818,27 @@ const defaultSave=()=>({v:2,coins:0,xp:0,level:1,skillPoints:0,souls:0,bestiary:
   upg:{hp:0,sword:0,chain:0,fire:0,cd:0,energy:0,crit:0,loot:0},
   skills:{},gear:{sword:'s0',helm:'e0',armor:'a0',chain:'c0',skin:'ember'},owned:['s0','e0','a0','c0'],
   stages:{},lore:[],score:0,prog:defaultProg(),
-  settings:{diff:1,master:.8,music:.6,sfx:.8,shake:true,damageNumbers:false,touch:'auto',mute:false,keys:null,tl:{},tscale:1,top:1,padEnabled:true,padMap:null},
+  settings:{diff:1,master:.8,music:.6,sfx:.8,shake:true,damageNumbers:false,graphics:'auto',brightness:1,touch:'auto',mute:false,keys:null,tl:{},tscale:1,top:1,padEnabled:true,padMap:null},
   stats:{kills:0,deaths:0,time:0}});
+/* Campos ausentes de versões antigas são aceitos; estruturas incompatíveis nunca viram um save vazio. */
+function validSaveShape(o){
+  const obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+  const optionalObject=(x,k)=>x[k]==null||obj(x[k]);
+  const numbers=(x,keys)=>keys.every(k=>!(k in x)||(typeof x[k]==='number'&&Number.isFinite(x[k])));
+  if(!obj(o)||!['upg','gear','settings','stats','skills','stages','prog','bestiary'].every(k=>optionalObject(o,k)))return false;
+  if(!['owned','lore'].every(k=>o[k]==null||Array.isArray(o[k])))return false;
+  if(!numbers(o,['level','coins','xp','skillPoints','souls','score'])||('level'in o&&!Number.isInteger(o.level)))return false;
+  if(o.prog&&!['bossDone','midDone','talked','secrets','secretDone','sectors','sectorDone','freedSouls'].every(k=>optionalObject(o.prog,k)))return false;
+  if(o.prog&&(!numbers(o.prog,['area','cpx','ng','time'])||('area'in o.prog&&!Number.isInteger(o.prog.area))||!optionalObject(o.prog,'campaign2')))return false;
+  if(o.prog?.campaign2&&(!numbers(o.prog.campaign2,['area'])||('area'in o.prog.campaign2&&!Number.isInteger(o.prog.campaign2.area))))return false;
+  return true;
+}
 function loadSave(rawOv){
-  const d=defaultSave();
+  const d=defaultSave();let raw;
   try{
-    if(rawOv===undefined){const t='__t';localStorage.setItem(t,'1');localStorage.removeItem(t)}
-    const raw=rawOv!==undefined?rawOv:localStorage.getItem(SAVE_KEY);
-    if(raw){const o=JSON.parse(raw);
+    raw=rawOv!==undefined?rawOv:localStorage.getItem(SAVE_KEY);
+    if(raw!==null&&raw!==undefined){const o=JSON.parse(raw);
+      if(!validSaveShape(o))throw new Error('Save inválido');
       const out=Object.assign(d,o,{upg:Object.assign(d.upg,o.upg||{}),gear:Object.assign(d.gear,o.gear||{}),
         settings:Object.assign(d.settings,o.settings||{}),stats:Object.assign(d.stats,o.stats||{}),
         skills:o.skills||{},stages:o.stages||{},lore:o.lore||[],owned:o.owned||d.owned});
@@ -834,13 +847,23 @@ function loadSave(rawOv){
         const n=['s1','s2'].filter(k=>out.stages[k]&&out.stages[k].cleared).length;
         out.prog=defaultProg();out.prog.started=out.level>1||out.coins>0||n>0;out.prog.area=n;out.lore=[];out.v=2}
       return out;}
-  }catch(e){storageOK=false}
+  }catch(e){
+    if(rawOv===undefined&&typeof raw==='string'){
+      // Nunca substitua dados ilegíveis sem primeiro guardar uma cópia independente.
+      try{
+        let key=SAVE_KEY+'-recuperacao-'+Date.now(),n=0;
+        while(localStorage.getItem(key)!==null)key=SAVE_KEY+'-recuperacao-'+Date.now()+'-'+(++n);
+        localStorage.setItem(key,raw);
+        saveRecoveryNotice='O progresso anterior não pôde ser lido. Uma cópia foi guardada neste navegador. Acesse Configurações → Jogo e Dados para baixá-la.';
+      }catch(_){saveWriteBlocked=true;storageOK=false;saveRecoveryNotice='Não foi possível ler ou proteger o progresso anterior. O salvamento automático foi pausado.'}
+    }else if(rawOv===undefined){saveWriteBlocked=true;storageOK=false}
+  }
   return d;
 }
 let SAVE=loadSave();
 if(SAVE.skillPoints>0){SAVE.souls=(SAVE.souls||0)+SAVE.skillPoints*10;SAVE.skillPoints=0} /* pontos antigos viram almas */
 if(!SAVE.bestiary||typeof SAVE.bestiary!=='object')SAVE.bestiary={};
-function saveGame(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(SAVE))}catch(e){storageOK=false}}
+function saveGame(){if(saveWriteBlocked)return;try{localStorage.setItem(SAVE_KEY,JSON.stringify(SAVE))}catch(e){storageOK=false}}
 function hasProgress(){return !!SAVE.prog.started}
 /* Marcos de progressão, cada um com seu próprio sinal. prog.done significa "Capítulo 1 concluído"
    (nome mantido por compatibilidade com saves antigos); só prog.campaignFinal marca o término real da campanha. */
@@ -957,15 +980,16 @@ const Aud={ctx:null,out:null,mus:null,sfx:null,noiseBuf:null,ok:false,tgt:0,int:
 };
 
 /* ---------------- Entrada ---------------- */
+let touchControlsReady=false;
 const Input={down:{},press:{},sources:{},t:0,touch:false,
   map:{KeyA:'left',ArrowLeft:'left',KeyD:'right',ArrowRight:'right',KeyW:'jump',ArrowUp:'jump',Space:'jump',
     KeyJ:'attack',KeyZ:'attack',KeyK:'heavy',KeyX:'heavy',KeyL:'chain',KeyC:'chain',KeyQ:'tele',KeyV:'tele',
     KeyI:'fire',KeyB:'fire',ShiftLeft:'dodge',ShiftRight:'dodge',KeyS:'dodge',ArrowDown:'dodge',KeyE:'interact',KeyF:'interact',
     Escape:'pause',KeyP:'pause'},
-  set(a,v,source='default'){if(!this.sources[a])this.sources[a]={};const was=!!this.down[a];this.sources[a][source]=!!v;this.down[a]=Object.values(this.sources[a]).some(Boolean);if(this.down[a]&&!was)this.press[a]=this.t+.0001},
+  set(a,v,source='default'){if(!this.sources[a])this.sources[a]={};const was=!!this.down[a];if(v)this.sources[a][source]=true;else delete this.sources[a][source];this.down[a]=Object.values(this.sources[a]).some(Boolean);if(this.down[a]&&!was)this.press[a]=this.t+.0001},
   take(a){const p=this.press[a];if(p&&this.t-p<.18){this.press[a]=0;return true}return false},
   peek(a){const p=this.press[a];return !!(p&&this.t-p<.18)},
-  clear(){this.down={};this.press={};this.sources={}}
+  clear(){this.down={};this.press={};this.sources={};if(touchControlsReady)resetTouchState()}
 };
 
 /* ---------------- Controles personalizáveis (teclado, mouse e toque) ---------------- */
@@ -978,7 +1002,7 @@ let hudInput='keyboard';
 window.addEventListener('keydown',e=>{if(!e.repeat&&!/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName||''))hudInput='keyboard'});
 window.addEventListener('pointerdown',e=>{if(e.pointerType==='touch')hudInput='touch';else if(e.pointerType==='mouse')hudInput='keyboard'},{passive:true});
 let padStatusTimer=null;
-const HUB_TABS=['map','shop','skills','gear','lore','best','opts'];
+const HUB_TABS=['map','shop','skills','gear','skins','lore','best','opts'];
 const Pad={connected:null,prev:[],enabled:true,capture:null,captureArmed:false,lastNav:0,navAxis:0,
   map(){let m=SAVE.settings.padMap;if(!m||typeof m!=='object')m=SAVE.settings.padMap={...PAD_DEFAULT};for(const [a,,d] of PAD_ACTIONS)if(!Number.isInteger(m[a])||m[a]<0||m[a]>31)m[a]=d;return m},
   name(i){return PAD_NAMES[i]||('Botão '+(i+1))},glyph(i){return PAD_GLYPHS[i]||('Botão '+(i+1))},usable(){return !!this.connected&&SAVE.settings.padEnabled!==false},
@@ -1029,7 +1053,7 @@ const Pad={connected:null,prev:[],enabled:true,capture:null,captureArmed:false,l
         if(a==='left'||a==='right'||a==='pause')continue;
         const idx=m[a],hit=this.edge(g,idx),down=this.pressed(g,idx);
         if(a==='interact'){if(hit&&(near||R.state==='talk'))Input.set(a,true,'pad');if(!down)Input.set(a,false,'pad');continue}
-        if(a==='jump'&&m.jump===m.interact&&near){if(!down)Input.set(a,false,'pad');continue}
+        if(a==='jump'&&m.jump===m.interact&&(near||R.state==='talk')){if(R.state==='talk'||!down)Input.set(a,false,'pad');continue}
         if(a==='attack'){if(R.state!=='play'||!down)this.atkHeld=false;else if(hit)this.atkHeld=true;Input.set(a,hit||!!this.atkHeld,'pad')}else{if(hit)Input.set(a,true,'pad');if(!down)Input.set(a,false,'pad')}
       }
     }
@@ -1284,8 +1308,8 @@ const GEAR=[
   {id:'e1',slot:'helm',n:'Elmo de Penitência',d:'+20 de energia e +8% de dano de fogo.',cost:280,lvl:3,b:{en:20,fire:.08}},
   {id:'e2',slot:'helm',n:'Coroa de Espinhos',d:'+8% de crítico e +18% de dano de fogo.',cost:850,lvl:7,b:{crit:.08,fire:.18}},
   {id:'a0',slot:'armor',n:'Manto Rasgado',d:'Sem bônus.',cost:0,lvl:1,b:{}},
-  {id:'a1',slot:'armor',n:'Couraça de Cinzas',d:'+30 de vida e 6% de redução de dano.',cost:360,lvl:4,b:{hp:18,dr:.06}},
-  {id:'a2',slot:'armor',n:'Armadura Obsidiana',d:'+60 de vida e 12% de redução de dano.',cost:1050,lvl:8,b:{hp:36,dr:.12}},
+  {id:'a1',slot:'armor',n:'Couraça de Cinzas',d:'+18 de vida e 6% de redução de dano.',cost:360,lvl:4,b:{hp:18,dr:.06}},
+  {id:'a2',slot:'armor',n:'Armadura Obsidiana',d:'+36 de vida e 12% de redução de dano.',cost:1050,lvl:8,b:{hp:36,dr:.12}},
   {id:'c0',slot:'chain',n:'Arpão de Ferro',d:'Corrente padrão. Sem bônus.',cost:0,lvl:1,b:{}},
   {id:'c1',slot:'chain',n:'Arpão Ardente',d:'+20% de dano e +15% de alcance do arpão.',cost:300,lvl:3,b:{chain:.2,range:.15}},
   {id:'c2',slot:'chain',n:'Arpão Sombrio',d:'+40% de dano e +30% de alcance do arpão.',cost:900,lvl:7,b:{chain:.4,range:.3}}
@@ -9135,6 +9159,14 @@ function burst(x,y,n,spd,col,o={}){
     part(x,y,Math.cos(a)*v,Math.sin(a)*v+(o.up||0),rand(.25,.6)*(o.life||1),o.s||rand(1,2.4),Array.isArray(col)?pick(col):col,o)}
 }
 function ring(x,y,r,col,life=.4,w=2){R.RG.push({x,y,r:3,R:r,t:0,life,col,w})}
+/* Estilhaços curtos acompanham a direção da lâmina sem cobrir a leitura do combate. */
+function bladeImpact(e,fromX,heavy,critical){
+  const dir=sgn(e.x-fromX),x=e.x-dir*Math.min(8,e.w*.3),y=e.y-e.h*.55;
+  const colors=critical?['#fff4cf','#ffd269','#ff9b40']:['#f5dfbf','#d9aa78','#ff9950'];
+  for(let i=0;i<(heavy?6:3);i++)part(x,y,dir*rand(32,heavy?105:70),rand(-65,-12),rand(.16,.3),rand(.7,1.3),pick(colors),{g:90,drag:1.5,add:1});
+  if(heavy)ring(x,y,Math.min(24,10+e.w*.25),'255,184,112',.2,1);
+}
+
 function txt(x,y,s,col='#fff',size=1,life=.9){
   // Números são opcionais; instruções, recompensas e estados continuam visíveis.
   const numeric=/^[−-]?\d+(?:[.,]\d+)?$/.test(String(s));
@@ -9164,26 +9196,33 @@ function comboHit(){
 }
 
 /* ---------- física ---------- */
-function supportY(x,py,ny,vy){
+function supportY(x,py,ny,vy,fromX=x){
   let best=Infinity;
-  if(vy>=0){for(const p of R.st.plats){const top=GY-p[1];if(x>=p[0]&&x<=p[0]+p[2]&&py<=top+2&&ny>=top)best=Math.min(best,top)}}
-  if(vy>=0&&R.st.vp)for(const p of R.st.vp){if(!vpSolid(p))continue;const top=GY-p[1];if(x>=p[0]&&x<=p[0]+p[2]&&py<=top+2&&ny>=top)best=Math.min(best,top)}
+  // Uma plataforma só sustenta se os pés já estiverem sobre ela ao cruzar sua altura.
+  const over=(p,top)=>{const at=ny===py?x:lerp(fromX,x,clamp((top-py)/(ny-py),0,1));return x>=p[0]&&x<=p[0]+p[2]&&at>=p[0]&&at<=p[0]+p[2]};
+  if(vy>=0){for(const p of R.st.plats){const top=GY-p[1];if(py<=top+2&&ny>=top&&over(p,top))best=Math.min(best,top)}}
+  if(vy>=0&&R.st.vp)for(const p of R.st.vp){if(!vpSolid(p))continue;const top=GY-p[1];if(py<=top+2&&ny>=top&&over(p,top))best=Math.min(best,top)}
   if(!pitAt(x)&&py<=GY+2&&ny>=GY)best=Math.min(best,GY);
   return best;
 }
 function physics(b,dt){
-  let nx=b.x+b.vx*dt;
+  const oldX=b.x;let nx=b.x+b.vx*dt,blocked=false;
   for(const s of R.solids){
     if(s.dead||s.cw)continue;
-    if(b.y>s.y+1&&b.y-b.h<s.y+s.h&&nx+b.w/2>s.x&&nx-b.w/2<s.x+s.w){nx=b.x<=s.x+s.w/2?s.x-b.w/2:s.x+s.w+b.w/2;b.vx=0}
+    if(b.y>s.y+1&&b.y-b.h<s.y+s.h){
+      // Atravessamentos rápidos do protagonista ainda colidem com a primeira face encontrada.
+      if(b===R.P&&nx>b.x&&b.x+b.w/2<=s.x&&nx+b.w/2>s.x){nx=s.x-b.w/2;b.vx=0;blocked=true}
+      else if(b===R.P&&nx<b.x&&b.x-b.w/2>=s.x+s.w&&nx-b.w/2<s.x+s.w){nx=s.x+s.w+b.w/2;b.vx=0;blocked=true}
+      else if(nx+b.w/2>s.x&&nx-b.w/2<s.x+s.w){nx=b.x<=s.x+s.w/2?s.x-b.w/2:s.x+s.w+b.w/2;b.vx=0;blocked=true}
+    }
   }
   b.x=nx;
   const py=b.y;
   if(!b.fly)b.vy=Math.min(b.vy+900*dt,460);
   let ny=b.y+b.vy*dt;b.onGround=false;
   if(b===R.P&&R.st.w2)for(const r of R.st.w2.rooms)if(r.low&&b.x>r.x0&&b.x<r.x1){const lim=GY-r.ceil+b.h;if(ny<lim){ny=lim;if(b.vy<0)b.vy=0}}
-  if(!b.fly){const sy=supportY(b.x,py,ny,b.vy);if(sy!==Infinity&&ny>=sy){ny=sy;b.vy=0;b.onGround=true}}
-  b.y=ny;
+  if(!b.fly){const sy=supportY(b.x,py,ny,b.vy,b===R.P?oldX:b.x);if(sy!==Infinity&&ny>=sy){ny=sy;b.vy=0;b.onGround=true}}
+  b.y=ny;return blocked;
 }
 function bounds(){return R.lock?[R.lock.min+10,R.lock.max-10]:[10,R.st.length-10]}
 
@@ -9273,10 +9312,11 @@ function respawn(){
 }
 
 /* ---------- dano aos inimigos ---------- */
+function guestDeferredHit(e){return typeof MP!=='undefined'&&MP.mode==='coop'&&MP.role==='guest'&&MP.socket&&MP.connected&&!MP.remoteApplying&&e&&e.netId}
 function hitEnemy(e,base,o={}){
   /* O convidado pede ao anfitrião para aplicar o dano; o anfitrião é a autoridade dos inimigos. */
-  if(typeof MP!=='undefined'&&MP.mode==='coop'&&MP.role==='guest'&&MP.socket&&MP.connected&&!MP.remoteApplying&&e&&e.netId){
-    const safe={};for(const k of ['src','kx','ky','stun','quiet','fromX','noKb','heavy','dot','finisher'])if(o[k]!==undefined&&['string','number','boolean'].includes(typeof o[k]))safe[k]=o[k];
+  if(guestDeferredHit(e)){
+    const safe={};for(const k of ['src','kx','ky','stun','quiet','fromX','noKb','heavy','dot','finisher','chainPullBig','chainLaunch'])if(o[k]!==undefined&&['string','number','boolean'].includes(typeof o[k]))safe[k]=o[k];
     mpQueueAction('combat-hit',{code:MP.room,enemyId:e.netId,base:Number(base)||0,options:safe,fromX:R&&R.P?R.P.x:0});
     return 0;
   }
@@ -9347,6 +9387,7 @@ function hitEnemy(e,base,o={}){
   }
   if(o.src!=='burn'){
     burst(e.x,e.y-e.h*.55,crit?12:(c2Quiet()?3:6),110,crit?['#fff','#ffd24a']:['#ffe9b0','#ff8a3a'],{life:.5,add:1});
+    if(dmg>0&&!blocked&&(o.src==='sword'||o.src==='heavy'))bladeImpact(e,fromX,o.src==='heavy',crit);
     if(!blocked){comboHit();addScore(Math.max(2,dmg*.4));P.en=Math.min(S.maxEn,P.en+(o.src==='chain'?4:2.5));if(!o.quiet)addFury(FURY_GAIN[o.src]||0)}
     if(!o.quiet)Aud.play(o.src==='heavy'||o.src==='fire'?'heavy':'hit');
   }
@@ -9423,15 +9464,31 @@ function startQuick(){
   const n=P.comboWin>0?(P.comboN%3)+1:1;P.comboN=n;
   const dur=(n===3?.42:.31);
   P.act={k:'quick',n,t:0,dur,hit:false,q:false,set:new Set()};
-  const tgt=nearestFoe(70);
+  const tgt=nearestFoe(70,[50,-2]);
   if(!(Input.down.left||Input.down.right)&&tgt)P.f=sgn(tgt.x-P.x);
   P.vx=P.f*(n===3?120:80);Aud.play('slash',1+n*.1);
 }
 function enemyTargetable(e){return e.active||((e.roaming||e.localEncounter)&&Math.abs(e.x-R.P.x)<340)}
-function nearestFoe(r){
+function chainTargetable(e){return e.active&&!e.dead&&e.rise<=0&&!(e.type==='assassin'&&e.st==='hide')&&(e.fade===undefined||e.fade>.6)}
+function nearestFoe(r,vertical=null,filter=null){
   const P=R.P;let b=null,bd=r;
-  for(const e of R.E){if(!enemyTargetable(e)||e.dead||e.rise>0)continue;const d=Math.abs(e.x-P.x);if(d<bd){bd=d;b=e}}
+  for(const e of R.E){
+    if(!enemyTargetable(e)||e.dead||e.rise>0||(filter&&!filter(e)))continue;
+    if(vertical){const box=eRect(e);if(box.y>=P.y+vertical[1]||box.y+box.h<=P.y-vertical[0]||!foeSight(e,P.x,P.y-20))continue}
+    const d=Math.abs(e.x-P.x);if(d<bd){bd=d;b=e}
+  }
   return b;
+}
+/* A barreira bloqueia o ataque apenas se cobrir toda a parte atingível do alvo. */
+function meleePathOpen(box,target){
+  const x=R.P.x,near=target.x>x?target.x:target.x+target.w<x?target.x+target.w:x;
+  const top=Math.max(box.y,target.y),bottom=Math.min(box.y+box.h,target.y+target.h);
+  for(const wall of R.solids){
+    if(wall.dead||wall.cw||wall.y>top||wall.y+wall.h<bottom)continue;
+    if(near>x&&wall.x>=x&&wall.x+wall.w<=near)return false;
+    if(near<x&&wall.x+wall.w<=x&&wall.x>=near)return false;
+  }
+  return true;
 }
 function strike(kind,n,set){
   const P=R.P,S=R.S,heavy=kind==='heavy';
@@ -9444,7 +9501,9 @@ function strike(kind,n,set){
   let hits=0;
   for(const e of R.E){
     if(!enemyTargetable(e)||e.dead||e.rise>0||set.has(e))continue;
-    if(ov(box,eRect(e))){
+    if(e.invuln>0&&!guestDeferredHit(e))continue;
+    const target=eRect(e);
+    if(ov(box,target)&&meleePathOpen(box,target)){
       set.add(e);
       const d=hitEnemy(e,S.sword*mul,{src:heavy?'heavy':'sword',kx:heavy?250:(n===3?190:95),ky:heavy||n===3?(P.onGround?120:0):0,stun:heavy?.7:(n===3?.45:.28)});
       hits++;
@@ -9466,13 +9525,13 @@ function hitWall(s,d){
 }
 function startHeavy(){
   const P=R.P;P.act={k:'heavy',t:0,dur:.68,hit:false,set:new Set()};
-  const tgt=nearestFoe(80);if(!(Input.down.left||Input.down.right)&&tgt)P.f=sgn(tgt.x-P.x);
+  const tgt=nearestFoe(80,[60,-2]);if(!(Input.down.left||Input.down.right)&&tgt)P.f=sgn(tgt.x-P.x);
   P.vx=P.f*30;Aud.play('charge');
 }
 function startChain(){
   const P=R.P,S=R.S,spider=SAVE.gear.skin==='spider';
   P.act={k:'chain',t:0,dur:.5,done:false,tip:0,tx:null,spider};
-  const tgt=nearestFoe(spider?Math.max(S.range,220):S.range);if(!(Input.down.left||Input.down.right)&&tgt)P.f=sgn(tgt.x-P.x);
+  const tgt=nearestFoe(spider?Math.max(S.range,220):S.range,spider?null:[52,8],spider?null:chainTargetable);if(!(Input.down.left||Input.down.right)&&tgt)P.f=sgn(tgt.x-P.x);
   P.vx=spider?P.f*18:0;Aud.play('chain');
 }
 function spawnWebShot(x,y,vx,vy,dmg,webTime=1.8){
@@ -9509,15 +9568,16 @@ function resolveChain(a){
   const P=R.P,S=R.S,f=P.f,range=S.range;
   if(a.spider){resolveSpiderWeb(a);return;}
   const box={x:f>0?P.x:P.x-range,y:P.y-52,w:range,h:60};
-  let ts=R.E.filter(e=>e.active&&!e.dead&&e.rise<=0&&!(e.type==='assassin'&&e.st==='hide')&&(e.fade===undefined||e.fade>.6)&&ov(box,eRect(e))).sort((x,y)=>Math.abs(x.x-P.x)-Math.abs(y.x-P.x));
+  let ts=R.E.filter(e=>{const target=eRect(e);return chainTargetable(e)&&ov(box,target)&&meleePathOpen(box,target)}).sort((x,y)=>Math.abs(x.x-P.x)-Math.abs(y.x-P.x));
   ts=ts.slice(0,S.has('ch3')?3:1);
   a.done=true;
   if(!ts.length){P.cdChain=.9*S.cdMul;a.tip=range;return}
   a.tip=Math.abs(ts[0].x-P.x);
   P.cdChain=2.4*S.cdMul;
   for(const e of ts){
-    const T=ET[e.type];
-    hitEnemy(e,S.chain*.9,{src:'chain',kx:0,stun:T.big?.5:1,noKb:false});
+    const T=ET[e.type],immune=e.invuln>0&&!guestDeferredHit(e);
+    hitEnemy(e,S.chain*.9,{src:'chain',kx:0,stun:T.big?.5:1,noKb:false,chainPullBig:S.has('ch2'),chainLaunch:S.has('ch4')});
+    if(immune)continue;
     burst(e.x,e.y-e.h/2,10,100,['#c8c8d0','#fff','#ffb02e'],{add:1,life:.5});
     if(T.boss||(T.big&&!S.has('ch2'))){
       P.dash={dir:sgn(e.x-P.x),tx:e.x-sgn(e.x-P.x)*(e.w/2+14),t:.3};
@@ -9538,12 +9598,15 @@ function doTele(){
   if(P.onGround&&P.y>=GY-1&&pitAt(dest)){const pit=R.st.pits.find(p=>dest>=p[0]&&dest<=p[0]+p[1]);dest=f>0?pit[0]+pit[1]+6:pit[0]-6}
   for(const s of R.solids){if(!s.dead&&!s.cw&&P.y>s.y+1&&P.y-P.h<s.y+s.h){
     if(f>0&&P.x<s.x&&dest>s.x-8)dest=s.x-8;else if(f<0&&P.x>s.x+s.w&&dest<s.x+s.w+8)dest=s.x+s.w+8}}
+  // Evitar um poço não pode levar o destino para fora da área permitida.
+  dest=clamp(dest,bmin,bmax);
+  if(P.onGround&&P.y>=GY-1&&pitAt(dest)&&!pitAt(P.x))dest=P.x;
   const x0=Math.min(P.x,dest)-6,x1=Math.max(P.x,dest)+6,box={x:x0,y:P.y-46,w:x1-x0,h:50};
   burst(P.x,P.y-20,22,100,FIRE,{add:1,life:.8});ring(P.x,P.y-20,22,'255,140,40',.35);
   if(S.has('fl1'))R.trail.push({x:x0,w:x1-x0,t:1.8,tk:0});
   for(const e of R.E){if(e.active&&!e.dead&&e.rise<=0&&ov(box,eRect(e)))hitEnemy(e,S.fire*.55,{src:'fire',kx:70,stun:.2,quiet:1})}
   P.x=dest;P.inv=Math.max(P.inv,.32);P.vy=Math.min(P.vy,0);
-  if(back){P.f=-f;P.backstab=1.5;txt(P.x,P.y-52,'ATRÁS!','#c8a0ff',1)}
+  if(back&&(dest-back.x)*f>=(back.w+P.w)/2){P.f=-f;P.backstab=1.5;txt(P.x,P.y-52,'ATRÁS!','#c8a0ff',1)}
   burst(P.x,P.y-20,22,110,FIRE,{add:1,life:.8});ring(P.x,P.y-20,30,'255,170,60',.4);
   if(S.has('sp4')){const bx={x:P.x-36,y:P.y-50,w:72,h:56};for(const e of R.E)if(e.active&&!e.dead&&e.rise<=0&&ov(bx,eRect(e)))hitEnemy(e,S.fire*.6,{src:'fire',kx:140,stun:.3,quiet:1});ring(P.x,P.y-20,40,'255,120,30',.4)}
   Aud.play('tele');shake(1.2);
@@ -9639,9 +9702,13 @@ function updPlayer(dt){
     /* Buffer de pulo: o comando só é consumido quando existe um pulo disponível; um toque pouco antes de pousar fica guardado (janela de Input.take) e vira pulo ao tocar o chão. */
     if(canJump&&Input.peek('jump')){
       if(P.onGround||P.coyote>0){Input.take('jump');P.vy=-305;P.jumps=1;P.coyote=0;P.onGround=false;burst(P.x,P.y,5,40,['#aaa'],{life:.4});}
-      else if(S.has('sp2')&&P.jumps<2){Input.take('jump');P.vy=-285;P.jumps=2;burst(P.x,P.y-4,12,70,['#9ff0ff','#fff'],{add:1,life:.5});ring(P.x,P.y-2,14,'120,230,255',.3)}
+      else if(S.has('sp2')&&P.jumps<2){
+        // Perto de um pouso iminente, reserve o toque para o salto do chão.
+        const t=.08,landing=P.vy>0&&supportY(P.x+P.vx*t,P.y,P.y+P.vy*t+450*t*t,P.vy,P.x)!==Infinity;
+        if(!landing){Input.take('jump');P.vy=-285;P.jumps=2;burst(P.x,P.y-4,12,70,['#9ff0ff','#fff'],{add:1,life:.5});ring(P.x,P.y-2,14,'120,230,255',.3)}
+      }
     }
-    if(!Input.down.jump&&P.vy<-130&&!P.act)P.vy*=.86;
+    if(!Input.down.jump&&P.vy<-130&&(!P.act||P.act.k==='quick'))P.vy*=.86;
   }
   // ações em andamento
   const A=P.act;
@@ -9700,8 +9767,9 @@ function updPlayer(dt){
     if(ix&&!P.act)P.f=ix;
   }
   const was=P.onGround,wv=R.windF||0;
-  P.vx+=wv;physics(P,dt);P.vx-=wv;
-  const [bmin,bmax]=bounds();P.x=clamp(P.x,bmin,bmax);
+  P.vx+=wv;const blocked=physics(P,dt);P.vx-=wv;
+  const [bmin,bmax]=bounds(),beforeClamp=P.x;P.x=clamp(P.x,bmin,bmax);
+  if(P.dash&&(blocked||P.x!==beforeClamp)){P.dash=null;P.vx=0}
   if(P.onGround){P.jumps=0;P.coyote=.1;if(!was&&P.vy===0){burst(P.x,P.y,4,35,['#aaa'],{life:.3})}
     if(P.y>=GY-1&&!pitAt(P.x-14)&&!pitAt(P.x+14))P.lastSafe=P.x}
   else if(was&&P.vy>=0)P.coyote=.1;
@@ -9738,15 +9806,27 @@ function playerHitBy(p){
   const P=R.P,r=p.r||3;
   return p.x>P.x-P.w/2-r&&p.x<P.x+P.w/2+r&&p.y>P.y-P.h-r&&p.y<P.y+r;
 }
+// Interseção do trajeto com a parede, incluindo o raio visual do projétil.
+function projectileWallCross(x0,y0,x1,y1,wall,r){
+  let enter=0,exit=1;const dx=x1-x0,dy=y1-y0;
+  const left=wall.x-r,right=wall.x+wall.w+r,top=wall.y-r,bottom=wall.y+wall.h+r;
+  if(Math.abs(dx)<1e-9){if(x0<left||x0>right)return false}
+  else{const a=(left-x0)/dx,b=(right-x0)/dx;enter=Math.max(enter,Math.min(a,b));exit=Math.min(exit,Math.max(a,b));if(enter>exit)return false}
+  if(Math.abs(dy)<1e-9){if(y0<top||y0>bottom)return false}
+  else{const a=(top-y0)/dy,b=(bottom-y0)/dy;enter=Math.max(enter,Math.min(a,b));exit=Math.min(exit,Math.max(a,b));if(enter>exit)return false}
+  return true;
+}
 function updProj(dt){
   const P=R.P;
   for(const p of R.PR){
     p.life-=dt;if(p.life<=0){p.dead=true;continue}
     if(p.ghost){p.x+=(p.vx||0)*dt;if(p.vy)p.y+=p.vy*dt;continue}
     if(p.own==='e'&&p.owner&&p.owner.dead){p.dead=true;continue}
+    if(p.k==='orb'&&p.hom){const ang=Math.atan2(P.y-20-p.y,P.x-p.x),cur=Math.atan2(p.vy,p.vx);let d=ang-cur;while(d>Math.PI)d-=TAU;while(d<-Math.PI)d+=TAU;
+      const nn=cur+clamp(d,-p.hom*dt,p.hom*dt),sp=Math.hypot(p.vx,p.vy);p.vx=Math.cos(nn)*sp;p.vy=Math.sin(nn)*sp}
     if(p.own==='e'&&p.foeGroup&&['arrow','orb','hook'].includes(p.k)){
       const nx=p.x+(p.vx||0)*dt,ny=p.y+(p.vy||0)*dt;
-      if(R.solids.some(s=>!s.dead&&!s.cw&&Math.max(p.x,nx)>=s.x&&Math.min(p.x,nx)<=s.x+s.w&&Math.max(p.y,ny)>=s.y&&Math.min(p.y,ny)<=s.y+s.h)){p.dead=true;if(p.k==='hook'&&p.owner)p.owner.hookMiss=true;continue}
+      if(R.solids.some(s=>!s.dead&&!s.cw&&projectileWallCross(p.x,p.y,nx,ny,s,p.r||0))){p.dead=true;if(p.k==='hook'&&p.owner)p.owner.hookMiss=true;continue}
     }
     switch(p.k){
       case'webshot':{
@@ -9773,8 +9853,6 @@ function updProj(dt){
         continue}
       case'arrow':p.x+=p.vx*dt;p.y+=p.vy*dt;if(p.y>GY+2)p.dead=true;break;
       case'orb':{
-        if(p.hom){const ang=Math.atan2(P.y-20-p.y,P.x-p.x),cur=Math.atan2(p.vy,p.vx);let d=ang-cur;while(d>Math.PI)d-=TAU;while(d<-Math.PI)d+=TAU;
-          const nn=cur+clamp(d,-p.hom*dt,p.hom*dt),sp=Math.hypot(p.vx,p.vy);p.vx=Math.cos(nn)*sp;p.vy=Math.sin(nn)*sp}
         p.x+=p.vx*dt;p.y+=p.vy*dt;if(Math.random()<.5)part(p.x,p.y,rand(-8,8),rand(-8,8),.3,2,p.pal==='soul'?'#7fffe0':'#ff4060',{add:1});
         if(p.y>GY+4)p.dead=true;break}
       case'shock':case'fwave':{
@@ -9793,11 +9871,17 @@ function updProj(dt){
         if(p.t>.7){p.tk-=dt;if(p.tk<=0&&ov({x:p.x-p.r*.9,y:GY-30,w:p.r*1.8,h:30},pRect(P))){p.tk=.6;hurtPlayer(p.dmg,p.x,{dot:1})}}
         if(Math.random()<.35)part(p.x+rand(-p.r*.8,p.r*.8),GY-rand(2,26),rand(-6,6),-rand(8,22),rand(.5,1),rand(2,3.5),pick(['#8fe04a','#5a8a30','#c8ff80']),{add:1});
         continue}
-      case'gchain':case'bspike':{ /* grilhões / lanças de osso que sobem do chão: aviso, golpe curto */
+      case'gchain':case'bspike':{ /* grilhões / lanças: a área acompanha a altura desenhada */
         p.t+=dt;if(p.t<0)continue;
-        if(!p.hit){p.hit=true;shake(p.low?1.5:3);Aud.play('heavy');ring(p.x,GY-4,p.r+8,'255,160,60',.3,3);burst(p.x,GY-20,10,90,['#8a8a92','#ffb02e','#fff'],{add:1,g:160,life:.5});
-          if(Math.abs(P.x-p.x)<p.r&&!P.dead&&(!p.low||P.y>=GY-34))hurtPlayer(p.dmg,p.x,{heavy:1})}
-        else if(p.t>.45)p.dead=true;
+        if(!p.hit){p.hit=true;shake(p.low?1.5:3);Aud.play('heavy');ring(p.x,GY-4,p.r+8,'255,160,60',.3,3);burst(p.x,GY-20,10,90,['#8a8a92','#ffb02e','#fff'],{add:1,g:160,life:.5})}
+        if(p.t>.45){p.dead=true;continue}
+        if(!p._localHit&&!P.dead){
+          const growth=Math.min(1,p.t/.08+.2),fade=p.t<.3?1:Math.max(0,1-(p.t-.3)/.15),body=pRect(P);
+          let contact=false;
+          if(p.k==='gchain'){const h=(p.low?40:96)*growth*fade;contact=ov({x:p.x-3,y:GY-h-6,w:6,h:h+6},body)}
+          else for(let i=-2;i<=2&&!contact;i++){const h=(i===0?64:i%2?34:46)*growth*fade;contact=ov({x:p.x+i*(p.r*.4)-4,y:GY-h,w:8,h},body)}
+          if(contact&&hurtPlayer(p.dmg,p.x,{heavy:1}))p._localHit=true;
+        }
         continue}
       case'vzone':{ /* coluna do vazio: aviso no chão, golpe, resíduo */
         p.t+=dt;if(p.t<0)continue;
@@ -13441,10 +13525,24 @@ function drawTel(c,e,cam,t){
   c.restore();
 }
 function drawSlashFx(){}
+/* Qualidade altera apenas efeitos decorativos; colisões e avisos seguem iguais. */
+function graphicsLevel(){
+  const mode=SAVE.settings.graphics;
+  if(mode==='low')return 0;if(mode==='medium')return 1;if(mode==='high')return 2;
+  const cores=Number(navigator.hardwareConcurrency)||0,memory=Number(navigator.deviceMemory)||0;
+  if((cores&&cores<=2)||(memory&&memory<=2))return 0;
+  if((cores&&cores<=4)||(memory&&memory<=4))return 1;
+  return 2;
+}
+function ambientForDisplay(amb,dark){
+  const v=Number(SAVE.settings.brightness),brightness=Number.isFinite(v)?clamp(v,.8,1.3):1;
+  const shadow=dark>0?Math.min(.93,amb[3]+dark*.3):amb[3];
+  return [amb[0],amb[1],amb[2],clamp(shadow*(2-brightness),0,.95)];
+}
 function renderWorld(){
   if(R.state==='talk'&&R.dlg?.movie)return;
   R.bg=getBg(R.st);
-  const c=g,t=R.t,P=R.P,st=R.st;
+  const c=g,t=R.t,P=R.P,st=R.st,quality=graphicsLevel();
   const sx=R.shake>.1?Math.round((Math.random()-.5)*R.shake*2):0,sy=R.shake>.1?Math.round((Math.random()-.5)*R.shake*1.4):0;
   const cam=Math.round(R.cam)+sx;
   c.setTransform(worldScale,0,0,worldScale,0,0);c.imageSmoothingEnabled=true;c.globalAlpha=1;c.globalCompositeOperation='source-over';
@@ -13543,7 +13641,7 @@ function renderWorld(){
   for(const tx of R.bg.torches){const x=tx-cam;if(x>-100&&x<W+100&&!st.pits.some(q=>tx>q[0]-8&&tx<q[0]+q[1]+8))lights.push({x,y:GY-44,r:96,i:.95,col:lc.replace('#','')?hexRGB(lc):'255,140,50'})}
   for(const[a,w]of st.pits){const x=a-cam+w/2;if(x>-100&&x<W+100)lights.push({x,y:GY+4,r:w*.9+34,i:.8,col:hexRGB(st.pal.lava[0])})}
   c.restore();
-  const am=w2Amb(st.pal.amb);lightPass(c,lights,R.dark>0?[am[0],am[1],am[2],Math.min(.93,am[3]+R.dark*.3)]:am);
+  const am=w2Amb(st.pal.amb);lightPass(c,lights,ambientForDisplay(am,R.dark),quality);
   c.save();c.translate(0,sy);
   w2Fore(c,cam,t);
   // partículas aditivas e anéis
@@ -13554,7 +13652,7 @@ function renderWorld(){
   c.globalAlpha=1;c.globalCompositeOperation='source-over';
   // névoa frontal
   const fg=R.bg.fogTex;
-  for(let k=0;k<2;k++){
+  for(let k=0;k<quality;k++){
     const off=-(((cam*(.6+k*.4)+t*(7+k*5))%240)+240)%240;c.globalAlpha=k?.55:.8;
     for(let x=off;x<W;x+=240)c.drawImage(fg,Math.round(x),GY-66+k*16);
   }
@@ -13563,7 +13661,7 @@ function renderWorld(){
   mpDrawTeamHUD(c);c24Hud(c);c25Hud(c);
 }
 const hexRGB=h=>{h=h.replace('#','');return parseInt(h.slice(0,2),16)+','+parseInt(h.slice(2,4),16)+','+parseInt(h.slice(4,6),16)};
-function lightPass(c,lights,amb){
+function lightPass(c,lights,amb,quality=2){
   lg.globalCompositeOperation='source-over';lg.clearRect(0,0,W,H);
   lg.fillStyle=`rgba(${amb[0]},${amb[1]},${amb[2]},${amb[3]})`;lg.fillRect(0,0,W,H);
   lg.globalCompositeOperation='destination-out';
@@ -13575,7 +13673,7 @@ function lightPass(c,lights,amb){
   c.drawImage(lightCv,0,0);
   c.globalCompositeOperation='lighter';
   for(const L of lights){
-    if(L.x<-L.r||L.x>W+L.r)continue;
+    if(L.x<-L.r||L.x>W+L.r||(quality===0&&L.i<.9)||(quality===1&&L.i<.55))continue;
     const gr=c.createRadialGradient(L.x,L.y,0,L.x,L.y,L.r*.9);gr.addColorStop(0,`rgba(${L.col},${.2*L.i})`);gr.addColorStop(1,`rgba(${L.col},0)`);
     c.fillStyle=gr;c.fillRect(L.x-L.r,L.y-L.r,L.r*2,L.r*2);
   }
@@ -14285,9 +14383,15 @@ function diffPicker(from){
 function setDiff(k){SAVE.settings.diff=clamp(+k|0,0,GAME_DIFF.length-1);saveGame()}
 /* ---------------- Slots de save ---------------- */
 const SLOTS_KEY='penitente-inferno-eterno-slots-v1',SLOT_N=6;
-let slotCtx='title',slotAsk=null;
-function slotsRead(){try{const a=JSON.parse(localStorage.getItem(SLOTS_KEY)||'[]')||[];return Array.from({length:SLOT_N},(_,i)=>a[i]&&a[i].data?a[i]:null)}catch(e){return Array(SLOT_N).fill(null)}}
-function slotsWrite(a){try{localStorage.setItem(SLOTS_KEY,JSON.stringify(a));return true}catch(e){storageOK=false;return false}}
+let slotCtx='title',slotAsk=null,slotsReadError=false;
+function slotsRead(){
+  try{const raw=localStorage.getItem(SLOTS_KEY),a=raw===null?[]:JSON.parse(raw);
+    // Dados desconhecidos não devem ser confundidos com slots vazios e substituídos.
+    if(!Array.isArray(a)||a.some((slot,i)=>slot!=null&&(i>=SLOT_N||typeof slot!=='object'||Array.isArray(slot)||!validSaveShape(slot.data))))throw new Error('Slots inválidos');
+    slotsReadError=false;return Array.from({length:SLOT_N},(_,i)=>a[i]||null)}
+  catch(e){slotsReadError=true;return Array(SLOT_N).fill(null)}
+}
+function slotsWrite(a){slotsRead();if(slotsReadError)return false;try{localStorage.setItem(SLOTS_KEY,JSON.stringify(a));return true}catch(e){storageOK=false;return false}}
 function slotsAny(){return slotsRead().some(Boolean)}
 function slotCapture(){
   const d=JSON.parse(JSON.stringify(SAVE));delete d.settings;const P=SAVE.prog;
@@ -14303,6 +14407,7 @@ function slotName(s){
 }
 function slotsHTML(){
   const L=slotsRead(),pause=slotCtx==='pause';
+  if(slotsReadError)return `<h2>Jogos salvos</h2><p role="alert">Não foi possível ler os slots. Os dados foram preservados e não serão substituídos.</p><button class="btn hot" data-act="${pause?'pause-back':'close'}">Voltar</button>`;
   const askMsg=slotAsk?({save:`Substituir o save do slot ${slotAsk.i+1}? O conteúdo anterior será perdido.`,load:'Carregar substitui seu progresso atual. Se quiser guardá-lo, salve em outro slot antes.',del:`Apagar o slot ${slotAsk.i+1}? Não dá para desfazer.`}[slotAsk.a]):'';
   const rows=L.map((s,i)=>{
     const ask=slotAsk&&slotAsk.i===i?slotAsk.a:null;let info,acts='';
@@ -14328,7 +14433,7 @@ function slotsRender(focusAct,i){
 function slotDo(a,i){
   const L=slotsRead();slotAsk=null;
   if(a==='save'){saveGame();L[i]=slotCapture();if(slotsWrite(L)){toast('Jogo salvo no slot '+(i+1));Aud.play('cp')}else{toast('Não foi possível salvar: armazenamento bloqueado');Aud.play('deny')}slotsRender('slot-save',i);return}
-  if(a==='del'){L[i]=null;slotsWrite(L);toast('Slot '+(i+1)+' apagado');slotsRender('slot-load',i);return}
+  if(a==='del'){L[i]=null;if(slotsWrite(L))toast('Slot '+(i+1)+' apagado');else toast('Não foi possível apagar o slot');slotsRender('slot-load',i);return}
   if(a==='load'){const s=L[i];if(!s)return;
     SAVE=loadSave(JSON.stringify(Object.assign({},s.data,{settings:SAVE.settings})));
     SAVE.settings.diff=clamp(s.diff|0,0,GAME_DIFF.length-1);saveGame();Aud.applyVol();closeModal();
@@ -14365,7 +14470,7 @@ function renderTitleScreen(){
       <div class="title-menu">
         <button class="btn hot title-primary" data-act="${has?'continue':'new-start'}"><span class="title-btn-icon">${has?'▶':'✦'}</span><span>${has?'Continuar jornada':'Iniciar jornada'}</span><small>${has?'Retomar do último ponto salvo':'Começar uma nova aventura'}</small><b>›</b></button>
         <div class="title-action-grid">
-          ${slotsAny()?'<button class="btn title-action" data-act="title-slots"><span>▤</span><b>Carregar jogo</b><small>Escolher um dos saves</small></button>':''}
+          ${(slotsAny()||slotsReadError)?'<button class="btn title-action" data-act="title-slots"><span>▤</span><b>Carregar jogo</b><small>Escolher um dos saves</small></button>':''}
           ${has?'<button class="btn title-action" data-act="arsenal-title"><span>⚒</span><b>Arsenal</b><small>Equipamentos e habilidades</small></button>':''}
           ${has?'<button class="btn title-action" data-act="new-game"><span>↻</span><b>Nova jornada</b><small>Recomeçar do início</small></button>':''}
           ${finished?'<button class="btn title-action" data-act="ng-plus"><span>✦</span><b>New Game +</b><small>Uma provação mais difícil</small></button>':''}
@@ -14376,6 +14481,7 @@ function renderTitleScreen(){
         </div>
       </div>
       <div class="title-difficulty">${diffPicker('title')}</div>
+      ${saveRecoveryNotice?`<p class="tiny" role="alert">${esc(saveRecoveryNotice)}</p>`:''}
       <footer class="title-console-foot"><span>${storageOK?'◆ Progresso salvo neste aparelho':'! Armazenamento indisponível'}</span><span>VERSÃO INFERNO ETERNO</span></footer>
     </aside>
   </div>`;
@@ -14715,6 +14821,60 @@ function hubLore(){
 const OPT_TITLES={main:'Configurações',sound:'Música e Sons',controls:'Controles',keys:'Teclado e Mouse',touch:'Controles de Toque',game:'Jogo e Dados'};
 const OPT_PARENT={sound:'main',controls:'main',game:'main',keys:'controls',touch:'controls',pad:'controls'};
 const pct=v=>Math.round(v*100)+'%';
+/* Exporta os dados exatamente como guardados, inclusive cópias que não podem ser lidas pelo jogo. */
+function exportSaveData(){
+  try{
+    const keys=Object.keys(localStorage).filter(k=>k===SAVE_KEY||k===SLOTS_KEY||k.startsWith(SAVE_KEY+'-recuperacao-')).sort();
+    if(!keys.length){toast('Nenhum dado salvo para baixar');return}
+    const data={jogo:'Penitente: Inferno Eterno',formato:1,gerado:new Date().toISOString(),dados:{}};
+    for(const key of keys)data.dados[key]=localStorage.getItem(key);
+    const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+    const link=document.createElement('a');link.href=url;link.download='penitente-dados.json';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(_){toast('Não foi possível baixar os dados deste navegador')}
+}
+let pendingSaveRestore=null,saveRestoreCandidates=[];
+function showSaveRestoreChoice(){
+  const rows=saveRestoreCandidates.map((item,i)=>`<button class="btn ${i?'':'hot'}" data-act="restore-save-choice" data-id="${i}">${esc(item.label)} · Nível ${esc(item.level)}</button>`).join('');
+  openModal(`<h2>Escolher jornada</h2><p class="muted">Estas jornadas do arquivo puderam ser lidas. Escolha uma para conferir antes de restaurar.</p><div class="card">${rows}</div><button class="btn" data-act="close">Cancelar</button>`);
+}
+function selectSaveRestore(i){
+  const item=saveRestoreCandidates[i];if(!item||scene!=='title')return;
+  pendingSaveRestore=item.raw;
+  confirmBox('Restaurar jornada',`${esc(item.label)} · Nível ${esc(item.level)}. A jornada principal será substituída e o jogo será recarregado. Uma cópia da jornada atual será guardada neste navegador. Os slots não serão alterados.`,'Restaurar','restore-save-confirm',true);
+}
+function chooseSaveRestore(){
+  if(scene!=='title')return;
+  pendingSaveRestore=null;saveRestoreCandidates=[];
+  const input=document.createElement('input');input.type='file';input.accept='application/json,.json';
+  input.addEventListener('change',async()=>{
+    const file=input.files&&input.files[0];if(!file)return;
+    try{
+      if(file.size>10*1024*1024)throw new Error('Arquivo grande demais');
+      const bundle=JSON.parse(await file.text());
+      if(!bundle||bundle.jogo!=='Penitente: Inferno Eterno'||bundle.formato!==1||!bundle.dados||typeof bundle.dados!=='object')throw new Error('Arquivo incompatível');
+      const keys=Object.keys(bundle.dados).filter(k=>k===SAVE_KEY||k.startsWith(SAVE_KEY+'-recuperacao-')).sort((a,b)=>a===SAVE_KEY?-1:b===SAVE_KEY?1:b.localeCompare(a));
+      for(const key of keys){
+        try{const raw=bundle.dados[key],data=typeof raw==='string'?JSON.parse(raw):null;
+          if(validSaveShape(data)&&(data.prog||data.stages))saveRestoreCandidates.push({raw,level:data.level??'?',label:key===SAVE_KEY?'Jornada principal':'Cópia de recuperação '+key.slice((SAVE_KEY+'-recuperacao-').length)});
+        }catch(_){/* Uma cópia inválida não impede a recuperação de outra. */}
+      }
+      if(!saveRestoreCandidates.length)throw new Error('Nenhuma jornada legível');
+      if(scene!=='title')return;
+      if(saveRestoreCandidates.length===1)selectSaveRestore(0);else showSaveRestoreChoice();
+    }catch(_){toast('Arquivo incompatível ou jornada ilegível. Nenhum dado foi alterado.')}
+  });
+  input.click();
+}
+function restoreSaveData(){
+  if(scene!=='title'||!pendingSaveRestore)return;
+  try{
+    const old=localStorage.getItem(SAVE_KEY);
+    if(old!==null){let key=SAVE_KEY+'-recuperacao-'+Date.now(),n=0;while(localStorage.getItem(key)!==null)key=SAVE_KEY+'-recuperacao-'+Date.now()+'-'+(++n);localStorage.setItem(key,old)}
+    localStorage.setItem(SAVE_KEY,pendingSaveRestore);pendingSaveRestore=null;
+    // O autosave de beforeunload ainda vê a jornada antiga até a página recarregar.
+    saveWriteBlocked=true;location.reload();
+  }catch(_){pendingSaveRestore=null;closeModal();toast('Não foi possível guardar a cópia ou restaurar a jornada.')}
+}
 function optsBody(){
   const s=SAVE.settings;
   const sl=(k,n)=>`<div class="set"><div style="display:flex;justify-content:space-between"><label for="o-${k}" class="lbl">${n}</label><span class="lbl pct">${pct(s[k])}</span></div><input id="o-${k}" type="range" min="0" max="1" step=".05" value="${s[k]}" data-set="${k}"></div>`;
@@ -14727,8 +14887,14 @@ function optsBody(){
       <button class="btn hot" data-act="tedit">Editar posição e tamanho…</button>
       <p class="tiny muted">No editor, arraste cada botão para onde quiser, toque nele para aumentar ou diminuir, e ajuste o tamanho geral e a transparência.</p>
       <button class="btn sm" data-act="treset" style="align-self:flex-start">Restaurar layout padrão</button></div>`;
-    case'game':return`<div class="card">${diffPicker('opts')}<label class="switch"><input id="o-shake" type="checkbox" data-chk="shake" ${s.shake?'checked':''}> Tremor de tela</label><label class="switch"><input type="checkbox" data-chk="damageNumbers" ${s.damageNumbers?'checked':''}> Mostrar números de dano</label>
+    case'game':return`<div class="card">${diffPicker('opts')}
+      <div class="set"><span class="lbl">Qualidade visual</span><div class="row" style="flex-wrap:wrap">${[['auto','Automática'],['low','Baixa'],['medium','Média'],['high','Alta']].map(([k,n])=>`<button class="btn sm ${s.graphics===k?'hot':''}" data-act="graphics" data-id="${k}" aria-pressed="${s.graphics===k}">${n}</button>`).join('')}</div><p class="tiny muted">A qualidade ajusta brilhos e névoa sem alterar os desafios.</p></div>
+      <div class="set"><div style="display:flex;justify-content:space-between"><label for="o-brightness" class="lbl">Luz do cenário</label><span class="lbl pct">${pct(Number.isFinite(+s.brightness)?clamp(+s.brightness,.8,1.3):1)}</span></div><input id="o-brightness" type="range" min=".8" max="1.3" step=".05" value="${Number.isFinite(+s.brightness)?clamp(+s.brightness,.8,1.3):1}" data-set="brightness"></div>
+      <div class="row" style="flex-wrap:wrap"><button class="btn sm" data-act="brightness-preset" data-id="0.8">Mais escuro</button><button class="btn sm" data-act="brightness-preset" data-id="1">Luz original</button><button class="btn sm" data-act="brightness-preset" data-id="1.3">Mais claro</button></div>
+      <label class="switch"><input id="o-shake" type="checkbox" data-chk="shake" ${s.shake?'checked':''}> Tremor de tela</label><label class="switch"><input type="checkbox" data-chk="damageNumbers" ${s.damageNumbers?'checked':''}> Mostrar números de dano</label>
       <p class="tiny muted">${storageOK?'Progresso salvo automaticamente neste navegador.':'O armazenamento deste navegador está bloqueado: o progresso não é salvo.'}</p>
+      <button class="btn sm" data-act="export-save" style="align-self:flex-start">Baixar dados salvos</button><p class="tiny muted">Baixa os dados deste navegador, inclusive cópias de recuperação. Dados ilegíveis não são consertados automaticamente.</p>
+      ${optsCtx==='title'?'<button class="btn sm" data-act="restore-save" style="align-self:flex-start">Restaurar jornada de arquivo…</button><p class="tiny muted">Restaura a jornada principal de um arquivo baixado aqui. Os slots não são importados.</p>':''}
       <button class="btn sm" data-act="reset" style="align-self:flex-start">Apagar progresso</button></div>`;
     default:return`<div class="optgrid"><button class="btn optbtn" data-act="opts-go" data-id="sound">Música e Sons…<small>Geral ${pct(s.master)}${s.mute?' · silenciado':''}</small></button><button class="btn optbtn" data-act="opts-go" data-id="controls">Controles…<small>Teclado, mouse e toque</small></button><button class="btn optbtn wide" data-act="opts-go" data-id="game">Jogo e Dados…<small>Tremor de tela, apagar progresso</small></button></div>`;
   }
@@ -15508,7 +15674,7 @@ function mpSafeCopy(v,depth=0,seen=new WeakSet()){
   if(v instanceof Set)return [];
   const out={};
   for(const k of Object.keys(v)){
-    if(['_c23act','owner','tgt','shielder','set','socket','_listeners','_nx','_ny','_sa','_fresh'].includes(k))continue;
+    if(['_c23act','_localHit','owner','tgt','shielder','set','socket','_listeners','_nx','_ny','_sa','_fresh'].includes(k))continue;
     const x=mpSafeCopy(v[k],depth+1,seen);if(x!==undefined)out[k]=x;
   }
   return out;
@@ -15727,9 +15893,17 @@ function mpApplyRemoteHit(d){
   if(Number.isFinite(remoteX)&&Math.abs(remoteX-e.x)>480)return;
   const safeBase=clamp(+d.base||0,0,Math.min(250,(R.S.maxHp||1000)*.22));
   if(!safeBase)return;
+  const options=d.options||{},canChainPull=chainTargetable(e)&&!(e.invuln>0);
   MP.remoteApplying=true;
-  try{hitEnemy(e,safeBase,Object.assign({},d.options||{},{fromX:Number.isFinite(remoteX)?remoteX:(Number.isFinite(+d.fromX)?+d.fromX:(d.options||{}).fromX)}))}
+  try{hitEnemy(e,safeBase,Object.assign({},options,{fromX:Number.isFinite(remoteX)?remoteX:(Number.isFinite(+d.fromX)?+d.fromX:options.fromX)}))}
   finally{MP.remoteApplying=false}
+  // O anfitrião aplica o puxão para que ele seja incluído no próximo estado do mundo.
+  const T=ET[e.type],reported=typeof d.fromX==='number'&&Number.isFinite(d.fromX)?d.fromX:NaN;
+  const origin=Number.isFinite(reported)&&(!Number.isFinite(remoteX)||Math.abs(reported-remoteX)<160)?reported:remoteX;
+  if(options.src==='chain'&&canChainPull&&!e.dead&&T&&!T.boss&&(!T.big||options.chainPullBig===true)&&Number.isFinite(origin)){
+    const dir=sgn(e.x-origin);e.pull={tx:origin+dir*(24+e.w/2),t:.22};e.st='stun';e.stun=Math.max(e.stun,.9);e.guard=false;e.tel=null;
+    if(options.chainLaunch===true){e.vy=-190;e.onGround=false;e.airT=1.1;txt(e.x,e.y-e.h-18,'LANÇADO','#9ff0ff',.9)}
+  }
 }
 
 function mpUpdateEnemyForRemote(e,dt){
@@ -16209,7 +16383,13 @@ UI.addEventListener('click',ev=>{
     case'buy-gear':{const it=gearById(id);
       if(!it.reward&&!SAVE.owned.includes(id)&&SAVE.level>=it.lvl&&SAVE.coins>=it.cost){gearPrev=null;SAVE.coins-=it.cost;SAVE.owned.push(id);SAVE.gear[it.slot]=id;saveGame();Aud.play('buy');toast('Equipado: '+it.n);renderHub()}else Aud.play('deny');break}
     case'equip':{const it=gearById(id);if(SAVE.owned.includes(id)){gearPrev=null;SAVE.gear[it.slot]=id;saveGame();Aud.play('ui');renderHub()}break}
+    case'graphics':if(['auto','low','medium','high'].includes(id)){SAVE.settings.graphics=id;saveGame();Aud.play('ui');optsRefresh()}break;
+    case'brightness-preset':if(['0.8','1','1.3'].includes(id)){SAVE.settings.brightness=Number(id);saveGame();Aud.play('ui');optsRefresh()}break;
     case'touch':SAVE.settings.touch=id;saveGame();Aud.play('ui');optsRefresh();updateTouchUI();break;
+    case'export-save':ui();exportSaveData();break;
+    case'restore-save':ui();chooseSaveRestore();break;
+    case'restore-save-choice':ui();selectSaveRestore(+id);break;
+    case'restore-save-confirm':ui();restoreSaveData();break;
     case'reset':ui();confirmBox('Apagar progresso','Todo o progresso salvo será removido.','Apagar tudo','do-reset');break;
     case'do-reset':{const set=SAVE.settings;SAVE=defaultSave();SAVE.settings=set;saveGame();Aud.applyVol();closeModal();if(!elHub.hidden){if(hubFrom==='play'){R=null}hubFrom='title';toTitle()}else renderTitleScreen();toast('Progresso apagado');break}
     case'pause-save':ui();slotCtx='pause';slotAsk=null;openModal(slotsHTML());break;
@@ -16248,12 +16428,15 @@ UI.addEventListener('change',ev=>{
 let last=performance.now(),acc=0;
 
 function updCam(dt){
-  let minC=0,maxC=R.st.length-W;
-  if(R.lock){minC=R.lock.min;maxC=R.lock.max-W}
+  const worldMax=Math.max(0,R.st.length-W);let minC=0,maxC=worldMax;
+  if(R.lock){
+    if(R.lock.max-R.lock.min<W){minC=maxC=clamp((R.lock.min+R.lock.max-W)/2,0,worldMax)}
+    else{minC=clamp(R.lock.min,0,worldMax);maxC=clamp(R.lock.max-W,0,worldMax)}
+  }
   let tx=R.P.x+R.P.f*26-W/2;
   if(R.state==='cine'&&R.boss)tx=R.boss.x-W/2-30;
   R.cam+=(clamp(tx,minC,maxC)-R.cam)*Math.min(1,dt*(R.state==='cine'?3:7));
-  R.cam=clamp(R.cam,minC,maxC);
+  R.cam=clamp(R.cam,0,worldMax);
 }
 function update(dt){
   if(mpBlocked()) {Input.clear();return}
@@ -16340,10 +16523,10 @@ window.addEventListener('keydown',e=>{
     if(e.repeat)return;
     if(!R||R.paused)return;
     Aud.init();Aud.resume();
-    Input.set(a,true);
+    Input.set(a,true,'key:'+e.code);
   }
 });
-window.addEventListener('keyup',e=>{const a=Input.map[normCode(e.code)];if(a&&a!=='pause')Input.set(a,false)});
+window.addEventListener('keyup',e=>{const a=Input.map[normCode(e.code)];if(a&&a!=='pause')Input.set(a,false,'key:'+e.code)});
 cv.addEventListener('pointerdown',e=>{
   if(scene==='play'&&R&&!R.paused){
     const vx=e.offsetX/cv.clientWidth*960,vy=e.offsetY/cv.clientHeight*540;
@@ -16352,27 +16535,29 @@ cv.addEventListener('pointerdown',e=>{
   }
   if(scene!=='play'||!R||R.paused||e.pointerType!=='mouse')return;
   e.preventDefault();Aud.init();Aud.resume();
-  const ma=Input.map['Mouse'+e.button];if(ma==='pause'){if(!(R&&R.state==='talk'&&R.dlg))pauseGame()}else if(ma)Input.set(ma,true);
+  const ma=Input.map['Mouse'+e.button];if(ma==='pause'){if(!(R&&R.state==='talk'&&R.dlg))pauseGame()}else if(ma)Input.set(ma,true,'mouse:'+e.button);
 });
-window.addEventListener('pointerup',e=>{if(e.pointerType==='mouse'){const ma=Input.map['Mouse'+e.button];if(ma&&ma!=='pause')Input.set(ma,false)}});
+window.addEventListener('pointerup',e=>{if(e.pointerType==='mouse'){const ma=Input.map['Mouse'+e.button];if(ma&&ma!=='pause')Input.set(ma,false,'mouse:'+e.button)}});
 cv.addEventListener('contextmenu',e=>e.preventDefault());
 document.addEventListener('contextmenu',e=>{if(scene==='play')e.preventDefault()});
 let dpadPtr=-1;
-const btnL=$('#touch .ln'),btnR=$('#touch .rn');
+const dpadPointers=new Map(),btnL=$('#touch .ln'),btnR=$('#touch .rn');
+function resetTouchState(){dpadPointers.clear();dpadPtr=-1;$$('#touch button.on').forEach(b=>b.classList.remove('on'))}
 function dpadSet(d){Input.set('left',d<0,'touch');Input.set('right',d>0,'touch');btnL.classList.toggle('on',d<0);btnR.classList.toggle('on',d>0)}
 function dpadAt(e){const el=document.elementFromPoint(e.clientX,e.clientY),b=el&&el.closest?el.closest('#touch button'):null;return b&&b.dataset.a==='left'?-1:b&&b.dataset.a==='right'?1:null}
 [btnL,btnR].forEach(b=>{
-  b.addEventListener('pointerdown',e=>{e.preventDefault();try{b.setPointerCapture(e.pointerId)}catch(_){}Aud.init();Aud.resume();dpadPtr=e.pointerId;dpadSet(b.dataset.a==='left'?-1:1)});
-  b.addEventListener('pointermove',e=>{if(e.pointerId!==dpadPtr)return;const d=dpadAt(e);if(d!==null)dpadSet(d)});
-  const up=e=>{if(e.pointerId===dpadPtr){dpadPtr=-1;dpadSet(0)}};
+  b.addEventListener('pointerdown',e=>{e.preventDefault();try{b.setPointerCapture(e.pointerId)}catch(_){}Aud.init();Aud.resume();dpadPtr=e.pointerId;const d=b.dataset.a==='left'?-1:1;dpadPointers.set(e.pointerId,d);dpadSet(d)});
+  b.addEventListener('pointermove',e=>{if(!dpadPointers.has(e.pointerId))return;const d=dpadAt(e);if(d!==null){dpadPointers.set(e.pointerId,d);if(e.pointerId===dpadPtr)dpadSet(d)}});
+  const up=e=>{if(!dpadPointers.has(e.pointerId))return;dpadPointers.delete(e.pointerId);if(e.pointerId===dpadPtr){const ids=Array.from(dpadPointers.keys());dpadPtr=ids.length?ids[ids.length-1]:-1;dpadSet(dpadPtr<0?0:dpadPointers.get(dpadPtr))}};
   b.addEventListener('pointerup',up);b.addEventListener('pointercancel',up);b.addEventListener('lostpointercapture',up);
 });
 $$('#touch button').forEach(b=>{
   const a=b.dataset.a;if(a==='left'||a==='right')return;
-  b.addEventListener('pointerdown',e=>{e.preventDefault();try{b.setPointerCapture(e.pointerId)}catch(_){}Aud.init();Aud.resume();Input.set(a,true,'touch');b.classList.add('on')});
-  const up=e=>{Input.set(a,false,'touch');b.classList.remove('on')};
+  b.addEventListener('pointerdown',e=>{e.preventDefault();try{b.setPointerCapture(e.pointerId)}catch(_){}Aud.init();Aud.resume();Input.set(a,true,'touch:'+e.pointerId);b.classList.add('on')});
+  const up=e=>{Input.set(a,false,'touch:'+e.pointerId);const sources=Input.sources[a]||{};b.classList.toggle('on',Object.keys(sources).some(k=>k.startsWith('touch:')&&sources[k]))};
   b.addEventListener('pointerup',up);b.addEventListener('pointercancel',up);b.addEventListener('lostpointercapture',up);
 });
+touchControlsReady=true;
 let fullTried=false;
 function tryFull(){
   if(fullTried)return;fullTried=true;
