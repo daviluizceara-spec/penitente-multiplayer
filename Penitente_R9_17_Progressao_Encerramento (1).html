@@ -818,7 +818,7 @@ const defaultSave=()=>({v:2,coins:0,xp:0,level:1,skillPoints:0,souls:0,bestiary:
   upg:{hp:0,sword:0,chain:0,fire:0,cd:0,energy:0,crit:0,loot:0},
   skills:{},gear:{sword:'s0',helm:'e0',armor:'a0',chain:'c0',skin:'ember'},owned:['s0','e0','a0','c0'],
   stages:{},lore:[],score:0,prog:defaultProg(),
-  settings:{diff:1,master:.8,music:.6,sfx:.8,shake:true,damageNumbers:false,touch:'auto',mute:false,keys:null,tl:{},tscale:1,top:1,padEnabled:true,padMap:null},
+  settings:{diff:1,master:.8,music:.6,sfx:.8,shake:true,damageNumbers:false,graphics:'auto',brightness:1,touch:'auto',mute:false,keys:null,tl:{},tscale:1,top:1,padEnabled:true,padMap:null},
   stats:{kills:0,deaths:0,time:0}});
 function loadSave(rawOv){
   const d=defaultSave();let raw;
@@ -9146,6 +9146,14 @@ function burst(x,y,n,spd,col,o={}){
     part(x,y,Math.cos(a)*v,Math.sin(a)*v+(o.up||0),rand(.25,.6)*(o.life||1),o.s||rand(1,2.4),Array.isArray(col)?pick(col):col,o)}
 }
 function ring(x,y,r,col,life=.4,w=2){R.RG.push({x,y,r:3,R:r,t:0,life,col,w})}
+/* Estilhaços curtos acompanham a direção da lâmina sem cobrir a leitura do combate. */
+function bladeImpact(e,fromX,heavy,critical){
+  const dir=sgn(e.x-fromX),x=e.x-dir*Math.min(8,e.w*.3),y=e.y-e.h*.55;
+  const colors=critical?['#fff4cf','#ffd269','#ff9b40']:['#f5dfbf','#d9aa78','#ff9950'];
+  for(let i=0;i<(heavy?6:3);i++)part(x,y,dir*rand(32,heavy?105:70),rand(-65,-12),rand(.16,.3),rand(.7,1.3),pick(colors),{g:90,drag:1.5,add:1});
+  if(heavy)ring(x,y,Math.min(24,10+e.w*.25),'255,184,112',.2,1);
+}
+
 function txt(x,y,s,col='#fff',size=1,life=.9){
   // Números são opcionais; instruções, recompensas e estados continuam visíveis.
   const numeric=/^[−-]?\d+(?:[.,]\d+)?$/.test(String(s));
@@ -9366,6 +9374,7 @@ function hitEnemy(e,base,o={}){
   }
   if(o.src!=='burn'){
     burst(e.x,e.y-e.h*.55,crit?12:(c2Quiet()?3:6),110,crit?['#fff','#ffd24a']:['#ffe9b0','#ff8a3a'],{life:.5,add:1});
+    if(dmg>0&&!blocked&&(o.src==='sword'||o.src==='heavy'))bladeImpact(e,fromX,o.src==='heavy',crit);
     if(!blocked){comboHit();addScore(Math.max(2,dmg*.4));P.en=Math.min(S.maxEn,P.en+(o.src==='chain'?4:2.5));if(!o.quiet)addFury(FURY_GAIN[o.src]||0)}
     if(!o.quiet)Aud.play(o.src==='heavy'||o.src==='fire'?'heavy':'hit');
   }
@@ -13503,10 +13512,24 @@ function drawTel(c,e,cam,t){
   c.restore();
 }
 function drawSlashFx(){}
+/* Qualidade altera apenas efeitos decorativos; colisões e avisos seguem iguais. */
+function graphicsLevel(){
+  const mode=SAVE.settings.graphics;
+  if(mode==='low')return 0;if(mode==='medium')return 1;if(mode==='high')return 2;
+  const cores=Number(navigator.hardwareConcurrency)||0,memory=Number(navigator.deviceMemory)||0;
+  if((cores&&cores<=2)||(memory&&memory<=2))return 0;
+  if((cores&&cores<=4)||(memory&&memory<=4))return 1;
+  return 2;
+}
+function ambientForDisplay(amb,dark){
+  const v=Number(SAVE.settings.brightness),brightness=Number.isFinite(v)?clamp(v,.8,1.3):1;
+  const shadow=dark>0?Math.min(.93,amb[3]+dark*.3):amb[3];
+  return [amb[0],amb[1],amb[2],clamp(shadow*(2-brightness),0,.95)];
+}
 function renderWorld(){
   if(R.state==='talk'&&R.dlg?.movie)return;
   R.bg=getBg(R.st);
-  const c=g,t=R.t,P=R.P,st=R.st;
+  const c=g,t=R.t,P=R.P,st=R.st,quality=graphicsLevel();
   const sx=R.shake>.1?Math.round((Math.random()-.5)*R.shake*2):0,sy=R.shake>.1?Math.round((Math.random()-.5)*R.shake*1.4):0;
   const cam=Math.round(R.cam)+sx;
   c.setTransform(worldScale,0,0,worldScale,0,0);c.imageSmoothingEnabled=true;c.globalAlpha=1;c.globalCompositeOperation='source-over';
@@ -13605,7 +13628,7 @@ function renderWorld(){
   for(const tx of R.bg.torches){const x=tx-cam;if(x>-100&&x<W+100&&!st.pits.some(q=>tx>q[0]-8&&tx<q[0]+q[1]+8))lights.push({x,y:GY-44,r:96,i:.95,col:lc.replace('#','')?hexRGB(lc):'255,140,50'})}
   for(const[a,w]of st.pits){const x=a-cam+w/2;if(x>-100&&x<W+100)lights.push({x,y:GY+4,r:w*.9+34,i:.8,col:hexRGB(st.pal.lava[0])})}
   c.restore();
-  const am=w2Amb(st.pal.amb);lightPass(c,lights,R.dark>0?[am[0],am[1],am[2],Math.min(.93,am[3]+R.dark*.3)]:am);
+  const am=w2Amb(st.pal.amb);lightPass(c,lights,ambientForDisplay(am,R.dark),quality);
   c.save();c.translate(0,sy);
   w2Fore(c,cam,t);
   // partículas aditivas e anéis
@@ -13616,7 +13639,7 @@ function renderWorld(){
   c.globalAlpha=1;c.globalCompositeOperation='source-over';
   // névoa frontal
   const fg=R.bg.fogTex;
-  for(let k=0;k<2;k++){
+  for(let k=0;k<quality;k++){
     const off=-(((cam*(.6+k*.4)+t*(7+k*5))%240)+240)%240;c.globalAlpha=k?.55:.8;
     for(let x=off;x<W;x+=240)c.drawImage(fg,Math.round(x),GY-66+k*16);
   }
@@ -13625,7 +13648,7 @@ function renderWorld(){
   mpDrawTeamHUD(c);c24Hud(c);c25Hud(c);
 }
 const hexRGB=h=>{h=h.replace('#','');return parseInt(h.slice(0,2),16)+','+parseInt(h.slice(2,4),16)+','+parseInt(h.slice(4,6),16)};
-function lightPass(c,lights,amb){
+function lightPass(c,lights,amb,quality=2){
   lg.globalCompositeOperation='source-over';lg.clearRect(0,0,W,H);
   lg.fillStyle=`rgba(${amb[0]},${amb[1]},${amb[2]},${amb[3]})`;lg.fillRect(0,0,W,H);
   lg.globalCompositeOperation='destination-out';
@@ -13637,7 +13660,7 @@ function lightPass(c,lights,amb){
   c.drawImage(lightCv,0,0);
   c.globalCompositeOperation='lighter';
   for(const L of lights){
-    if(L.x<-L.r||L.x>W+L.r)continue;
+    if(L.x<-L.r||L.x>W+L.r||(quality===0&&L.i<.9)||(quality===1&&L.i<.55))continue;
     const gr=c.createRadialGradient(L.x,L.y,0,L.x,L.y,L.r*.9);gr.addColorStop(0,`rgba(${L.col},${.2*L.i})`);gr.addColorStop(1,`rgba(${L.col},0)`);
     c.fillStyle=gr;c.fillRect(L.x-L.r,L.y-L.r,L.r*2,L.r*2);
   }
@@ -14808,7 +14831,11 @@ function optsBody(){
       <button class="btn hot" data-act="tedit">Editar posição e tamanho…</button>
       <p class="tiny muted">No editor, arraste cada botão para onde quiser, toque nele para aumentar ou diminuir, e ajuste o tamanho geral e a transparência.</p>
       <button class="btn sm" data-act="treset" style="align-self:flex-start">Restaurar layout padrão</button></div>`;
-    case'game':return`<div class="card">${diffPicker('opts')}<label class="switch"><input id="o-shake" type="checkbox" data-chk="shake" ${s.shake?'checked':''}> Tremor de tela</label><label class="switch"><input type="checkbox" data-chk="damageNumbers" ${s.damageNumbers?'checked':''}> Mostrar números de dano</label>
+    case'game':return`<div class="card">${diffPicker('opts')}
+      <div class="set"><span class="lbl">Qualidade visual</span><div class="row" style="flex-wrap:wrap">${[['auto','Automática'],['low','Baixa'],['medium','Média'],['high','Alta']].map(([k,n])=>`<button class="btn sm ${s.graphics===k?'hot':''}" data-act="graphics" data-id="${k}" aria-pressed="${s.graphics===k}">${n}</button>`).join('')}</div><p class="tiny muted">A qualidade ajusta brilhos e névoa sem alterar os desafios.</p></div>
+      <div class="set"><div style="display:flex;justify-content:space-between"><label for="o-brightness" class="lbl">Luz do cenário</label><span class="lbl pct">${pct(Number.isFinite(+s.brightness)?clamp(+s.brightness,.8,1.3):1)}</span></div><input id="o-brightness" type="range" min=".8" max="1.3" step=".05" value="${Number.isFinite(+s.brightness)?clamp(+s.brightness,.8,1.3):1}" data-set="brightness"></div>
+      <div class="row" style="flex-wrap:wrap"><button class="btn sm" data-act="brightness-preset" data-id="0.8">Mais escuro</button><button class="btn sm" data-act="brightness-preset" data-id="1">Luz original</button><button class="btn sm" data-act="brightness-preset" data-id="1.3">Mais claro</button></div>
+      <label class="switch"><input id="o-shake" type="checkbox" data-chk="shake" ${s.shake?'checked':''}> Tremor de tela</label><label class="switch"><input type="checkbox" data-chk="damageNumbers" ${s.damageNumbers?'checked':''}> Mostrar números de dano</label>
       <p class="tiny muted">${storageOK?'Progresso salvo automaticamente neste navegador.':'O armazenamento deste navegador está bloqueado: o progresso não é salvo.'}</p>
       <button class="btn sm" data-act="export-save" style="align-self:flex-start">Baixar dados salvos</button><p class="tiny muted">Baixa os dados deste navegador, inclusive cópias de recuperação. Dados ilegíveis não são consertados automaticamente.</p>
       <button class="btn sm" data-act="reset" style="align-self:flex-start">Apagar progresso</button></div>`;
@@ -16299,6 +16326,8 @@ UI.addEventListener('click',ev=>{
     case'buy-gear':{const it=gearById(id);
       if(!it.reward&&!SAVE.owned.includes(id)&&SAVE.level>=it.lvl&&SAVE.coins>=it.cost){gearPrev=null;SAVE.coins-=it.cost;SAVE.owned.push(id);SAVE.gear[it.slot]=id;saveGame();Aud.play('buy');toast('Equipado: '+it.n);renderHub()}else Aud.play('deny');break}
     case'equip':{const it=gearById(id);if(SAVE.owned.includes(id)){gearPrev=null;SAVE.gear[it.slot]=id;saveGame();Aud.play('ui');renderHub()}break}
+    case'graphics':if(['auto','low','medium','high'].includes(id)){SAVE.settings.graphics=id;saveGame();Aud.play('ui');optsRefresh()}break;
+    case'brightness-preset':if(['0.8','1','1.3'].includes(id)){SAVE.settings.brightness=Number(id);saveGame();Aud.play('ui');optsRefresh()}break;
     case'touch':SAVE.settings.touch=id;saveGame();Aud.play('ui');optsRefresh();updateTouchUI();break;
     case'export-save':ui();exportSaveData();break;
     case'reset':ui();confirmBox('Apagar progresso','Todo o progresso salvo será removido.','Apagar tudo','do-reset');break;

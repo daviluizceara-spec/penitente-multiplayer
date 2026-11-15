@@ -690,3 +690,57 @@ test('orbe guiada verifica parede depois de ajustar sua direção',async()=>{
   });
   assert.equal(result.length,1);assert.ok(result[0].y>100);assert.ok(Math.abs(result[0].x-280)<1);await page.close();
 });
+test('qualidade visual e luz do cenário podem ser ajustadas e salvas',async()=>{
+  const page=await newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.locator('[data-act="opts-title"]').click();await page.locator('[data-act="opts-go"][data-id="game"]').click();
+  await page.locator('[data-act="graphics"][data-id="low"]').click();
+  await page.locator('#o-brightness').fill('1.25');
+  assert.deepEqual(await page.evaluate(()=>({mode:SAVE.settings.graphics,brightness:SAVE.settings.brightness,level:graphicsLevel()})),{mode:'low',brightness:1.25,level:0});
+  await page.reload();
+  assert.deepEqual(await page.evaluate(()=>({mode:SAVE.settings.graphics,brightness:SAVE.settings.brightness})),{mode:'low',brightness:1.25});
+  assert.deepEqual(errors,[]);await page.close();
+});
+test('controle de luz preserva cor da região e clareia sombras sem mudar a escuridão original por padrão',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    const original=[10,4,6,.6];SAVE.settings.brightness=1;const normal=ambientForDisplay(original,0);
+    SAVE.settings.brightness=1.3;const lighter=ambientForDisplay(original,0);
+    SAVE.settings.brightness=.8;const darker=ambientForDisplay(original,0);
+    return {original,normal,lighter,darker};
+  });
+  assert.deepEqual(result.normal,result.original);assert.deepEqual(result.lighter.slice(0,3),result.original.slice(0,3));
+  assert.ok(result.lighter[3]<result.normal[3]);assert.ok(result.darker[3]>result.normal[3]);await page.close();
+});
+test('qualidade baixa reduz brilho decorativo sem alterar a máscara das luzes',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');canvas.width=W;canvas.height=H;const c=canvas.getContext('2d');
+    const lights=[{x:50,y:50,r:20,i:.5,col:'255,120,40'}];
+    function sample(level){c.clearRect(0,0,W,H);c.fillStyle='#000';c.fillRect(0,0,W,H);lightPass(c,lights,[0,0,0,0],level);return [...c.getImageData(50,50,1,1).data]}
+    return {low:sample(0),high:sample(2)};
+  });
+  assert.ok(result.high[0]>result.low[0]);assert.equal(result.low[3],result.high[3]);await page.close();
+});
+test('controle pode escolher níveis de luz e restaurar a aparência original',async()=>{
+  const page=await newPage();
+  await page.locator('[data-act="opts-title"]').click();await page.locator('[data-act="opts-go"][data-id="game"]').click();
+  const result=await page.evaluate(()=>{
+    document.querySelector('[data-act="brightness-preset"][data-id="1.3"]').focus();Pad.activateFocused();
+    const brighter=SAVE.settings.brightness;
+    document.querySelector('[data-act="brightness-preset"][data-id="1"]').focus();Pad.activateFocused();
+    return {brighter,restored:SAVE.settings.brightness};
+  });
+  assert.deepEqual(result,{brighter:1.3,restored:1});await page.close();
+});
+test('impactos da lâmina seguem o golpe e não aparecem em inimigos invulneráveis',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.P.x=300;R.S.crit=0;
+    const enemy=spawnEnemy('soldier',330,{rise:0,active:true});
+    function attack(src,invuln){R.PT=[];R.RG=[];enemy.invuln=invuln;hitEnemy(enemy,1,{src,fromX:300,quiet:true});return {sparks:R.PT.filter(p=>p.drag===1.5).map(p=>p.vx),rings:R.RG.length}}
+    return {normal:attack('sword',0),heavy:attack('heavy',0),immune:attack('sword',1)};
+  });
+  assert.equal(result.normal.sparks.length,3);assert.ok(result.normal.sparks.every(v=>v>0));
+  assert.equal(result.heavy.sparks.length,6);assert.ok(result.heavy.sparks.every(v=>v>0));assert.equal(result.heavy.rings,1);
+  assert.deepEqual(result.immune,{sparks:[],rings:0});await page.close();
+});
