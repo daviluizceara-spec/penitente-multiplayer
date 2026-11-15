@@ -623,3 +623,70 @@ test('anfitrião não aplica puxão remoto em alvos ocultos, em ascensão ou inv
   });
   assert.deepEqual(result,{hidden:false,rising:false,immune:false});await page.close();
 });
+test('espinhos e correntes não atingem personagem acima da altura visível',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];Input.clear();
+    function run(kind,y,low=false){Object.assign(R.P,{x:300,y,inv:0,dinv:0,hp:100,dead:false});R.PR=[{k:kind,own:'e',x:300,r:26,t:-.001,d:.3,low,life:2,dmg:10}];updProj(.016);return R.P.hp}
+    return {spikeHigh:run('bspike',GY-100),chainHigh:run('gchain',GY-140),spikeGround:run('bspike',GY),chainGround:run('gchain',GY)};
+  });
+  assert.equal(result.spikeHigh,100);assert.equal(result.chainHigh,100);assert.ok(result.spikeGround<100);assert.ok(result.chainGround<100);await page.close();
+});
+test('espinho só atinge no ar quando sua animação alcança o personagem',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];Input.clear();Object.assign(R.P,{x:300,y:GY-50,inv:0,dinv:0,hp:100,dead:false});
+    R.PR=[{k:'bspike',own:'e',x:300,r:26,t:-.001,d:.3,life:2,dmg:10}];
+    updProj(.016);const early=R.P.hp;for(let i=0;i<5;i++)updProj(.016);return {early,late:R.P.hp};
+  });
+  assert.equal(result.early,100);assert.ok(result.late<100);await page.close();
+});
+test('acerto local de espinho não é enviado como acerto do parceiro',async()=>{
+  const page=await newPage();
+  const copy=await page.evaluate(()=>mpSafeCopy({k:'bspike',_localHit:true,t:.1}));
+  assert.equal(copy.k,'bspike');assert.equal(Object.hasOwn(copy,'_localHit'),false);await page.close();
+});
+test('espinho não causa dano durante aviso e não repete o mesmo impacto',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];Input.clear();Object.assign(R.P,{x:300,y:GY,inv:0,dinv:0,hp:100,dead:false});
+    R.PR=[{k:'bspike',own:'e',x:300,r:26,t:-.2,d:.3,life:2,dmg:10}];
+    updProj(.016);const warning=R.P.hp;for(let i=0;i<13;i++)updProj(.016);const hit=R.P.hp;
+    R.P.inv=0;updProj(.016);return {warning,hit,after:R.P.hp};
+  });
+  assert.equal(result.warning,100);assert.ok(result.hit<100);assert.equal(result.after,result.hit);await page.close();
+});
+test('corrente não acerta fora da área da animação',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];Input.clear();Object.assign(R.P,{x:320,y:GY,inv:0,dinv:0,hp:100,dead:false});
+    R.PR=[{k:'gchain',own:'e',x:300,r:26,t:-.001,d:.3,life:2,dmg:10}];updProj(.016);return R.P.hp;
+  });
+  assert.equal(result,100);await page.close();
+});
+test('projétil diagonal não desaparece por uma parede fora da trajetória',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];Object.assign(R.P,{x:800,y:GY,inv:0,dinv:0});
+    function fly(wall){R.solids=[wall];R.PR=[{k:'arrow',own:'e',foeGroup:'teste',x:280,y:GY-100,vx:2400,vy:4800,life:2,r:3,dmg:10}];updProj(1/60);return R.PR.length}
+    return {miss:fly({x:290,y:GY-30,w:10,h:10}),hit:fly({x:295,y:GY-74,w:5,h:8})};
+  });
+  assert.deepEqual(result,{miss:1,hit:0});await page.close();
+});
+test('trajetórias retas dos projéteis respeitam paredes sem bloquear movimento paralelo',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    const wall={x:300,y:100,w:10,h:40};
+    return {horizontal:projectileWallCross(280,120,330,120,wall,3),vertical:projectileWallCross(305,80,305,160,wall,3),parallel:projectileWallCross(280,80,330,80,wall,3),stationary:projectileWallCross(280,80,280,80,wall,3)};
+  });
+  assert.deepEqual(result,{horizontal:true,vertical:true,parallel:false,stationary:false});await page.close();
+});
+test('orbe guiada verifica parede depois de ajustar sua direção',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];Object.assign(R.P,{x:280,y:220,inv:0,dinv:0});
+    R.solids=[{x:300,y:95,w:5,h:10}];R.PR=[{k:'orb',own:'e',foeGroup:'teste',x:280,y:100,vx:2400,vy:0,hom:100,life:2,r:3,dmg:10}];
+    updProj(1/60);return R.PR.map(p=>({x:p.x,y:p.y}));
+  });
+  assert.equal(result.length,1);assert.ok(result[0].y>100);assert.ok(Math.abs(result[0].x-280)<1);await page.close();
+});

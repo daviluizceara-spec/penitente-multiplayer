@@ -57,6 +57,12 @@ test('dois navegadores do jogo criam sala e concluem a sincronização cooperati
     await guest.evaluate(()=>{SAVE.skills.ch2=1;SAVE.skills.ch4=1;R.S=calcStats();R.P.x=250;R.P.y=GY;R.P.f=1;R.P.act=null;R.P.cdChain=0;Input.clear()});
     await guest.waitForTimeout(150);await guest.keyboard.press('KeyL');
     await host.waitForFunction(data=>{const e=R.E.find(q=>q.netId===data.id);return e&&e.x<data.x-5&&e.airT>0},bigEnemy,{timeout:5000});
+    await guest.evaluate(()=>{Object.assign(R.P,{x:300,y:GY,vx:0,vy:0,hp:100,inv:0,dinv:0,act:null})});
+    await host.evaluate(()=>{
+      R.E=[];R.PR=[];Object.assign(R.P,{x:300,y:GY,vx:0,vy:0,hp:100,inv:0,dinv:0,act:null});
+      R.PR.push({k:'bspike',own:'e',x:300,r:26,t:-.8,d:.8,life:3,dmg:10});MP.needFull=true;MP.lastWorld=0;
+    });
+    await Promise.all([host.waitForFunction(()=>R.P.hp<100,null,{timeout:5000}),guest.waitForFunction(()=>R.P.hp<100,null,{timeout:5000})]);
     const guestId=await guest.evaluate(()=>MP.socket.id);
     await guest.evaluate(()=>{MP.socket.io.engine.close()});
     await guest.waitForFunction(()=>NET.recover,null,{timeout:5000});

@@ -9784,15 +9784,27 @@ function playerHitBy(p){
   const P=R.P,r=p.r||3;
   return p.x>P.x-P.w/2-r&&p.x<P.x+P.w/2+r&&p.y>P.y-P.h-r&&p.y<P.y+r;
 }
+// Interseção do trajeto com a parede, incluindo o raio visual do projétil.
+function projectileWallCross(x0,y0,x1,y1,wall,r){
+  let enter=0,exit=1;const dx=x1-x0,dy=y1-y0;
+  const left=wall.x-r,right=wall.x+wall.w+r,top=wall.y-r,bottom=wall.y+wall.h+r;
+  if(Math.abs(dx)<1e-9){if(x0<left||x0>right)return false}
+  else{const a=(left-x0)/dx,b=(right-x0)/dx;enter=Math.max(enter,Math.min(a,b));exit=Math.min(exit,Math.max(a,b));if(enter>exit)return false}
+  if(Math.abs(dy)<1e-9){if(y0<top||y0>bottom)return false}
+  else{const a=(top-y0)/dy,b=(bottom-y0)/dy;enter=Math.max(enter,Math.min(a,b));exit=Math.min(exit,Math.max(a,b));if(enter>exit)return false}
+  return true;
+}
 function updProj(dt){
   const P=R.P;
   for(const p of R.PR){
     p.life-=dt;if(p.life<=0){p.dead=true;continue}
     if(p.ghost){p.x+=(p.vx||0)*dt;if(p.vy)p.y+=p.vy*dt;continue}
     if(p.own==='e'&&p.owner&&p.owner.dead){p.dead=true;continue}
+    if(p.k==='orb'&&p.hom){const ang=Math.atan2(P.y-20-p.y,P.x-p.x),cur=Math.atan2(p.vy,p.vx);let d=ang-cur;while(d>Math.PI)d-=TAU;while(d<-Math.PI)d+=TAU;
+      const nn=cur+clamp(d,-p.hom*dt,p.hom*dt),sp=Math.hypot(p.vx,p.vy);p.vx=Math.cos(nn)*sp;p.vy=Math.sin(nn)*sp}
     if(p.own==='e'&&p.foeGroup&&['arrow','orb','hook'].includes(p.k)){
       const nx=p.x+(p.vx||0)*dt,ny=p.y+(p.vy||0)*dt;
-      if(R.solids.some(s=>!s.dead&&!s.cw&&Math.max(p.x,nx)>=s.x&&Math.min(p.x,nx)<=s.x+s.w&&Math.max(p.y,ny)>=s.y&&Math.min(p.y,ny)<=s.y+s.h)){p.dead=true;if(p.k==='hook'&&p.owner)p.owner.hookMiss=true;continue}
+      if(R.solids.some(s=>!s.dead&&!s.cw&&projectileWallCross(p.x,p.y,nx,ny,s,p.r||0))){p.dead=true;if(p.k==='hook'&&p.owner)p.owner.hookMiss=true;continue}
     }
     switch(p.k){
       case'webshot':{
@@ -9819,8 +9831,6 @@ function updProj(dt){
         continue}
       case'arrow':p.x+=p.vx*dt;p.y+=p.vy*dt;if(p.y>GY+2)p.dead=true;break;
       case'orb':{
-        if(p.hom){const ang=Math.atan2(P.y-20-p.y,P.x-p.x),cur=Math.atan2(p.vy,p.vx);let d=ang-cur;while(d>Math.PI)d-=TAU;while(d<-Math.PI)d+=TAU;
-          const nn=cur+clamp(d,-p.hom*dt,p.hom*dt),sp=Math.hypot(p.vx,p.vy);p.vx=Math.cos(nn)*sp;p.vy=Math.sin(nn)*sp}
         p.x+=p.vx*dt;p.y+=p.vy*dt;if(Math.random()<.5)part(p.x,p.y,rand(-8,8),rand(-8,8),.3,2,p.pal==='soul'?'#7fffe0':'#ff4060',{add:1});
         if(p.y>GY+4)p.dead=true;break}
       case'shock':case'fwave':{
@@ -9839,11 +9849,17 @@ function updProj(dt){
         if(p.t>.7){p.tk-=dt;if(p.tk<=0&&ov({x:p.x-p.r*.9,y:GY-30,w:p.r*1.8,h:30},pRect(P))){p.tk=.6;hurtPlayer(p.dmg,p.x,{dot:1})}}
         if(Math.random()<.35)part(p.x+rand(-p.r*.8,p.r*.8),GY-rand(2,26),rand(-6,6),-rand(8,22),rand(.5,1),rand(2,3.5),pick(['#8fe04a','#5a8a30','#c8ff80']),{add:1});
         continue}
-      case'gchain':case'bspike':{ /* grilhões / lanças de osso que sobem do chão: aviso, golpe curto */
+      case'gchain':case'bspike':{ /* grilhões / lanças: a área acompanha a altura desenhada */
         p.t+=dt;if(p.t<0)continue;
-        if(!p.hit){p.hit=true;shake(p.low?1.5:3);Aud.play('heavy');ring(p.x,GY-4,p.r+8,'255,160,60',.3,3);burst(p.x,GY-20,10,90,['#8a8a92','#ffb02e','#fff'],{add:1,g:160,life:.5});
-          if(Math.abs(P.x-p.x)<p.r&&!P.dead&&(!p.low||P.y>=GY-34))hurtPlayer(p.dmg,p.x,{heavy:1})}
-        else if(p.t>.45)p.dead=true;
+        if(!p.hit){p.hit=true;shake(p.low?1.5:3);Aud.play('heavy');ring(p.x,GY-4,p.r+8,'255,160,60',.3,3);burst(p.x,GY-20,10,90,['#8a8a92','#ffb02e','#fff'],{add:1,g:160,life:.5})}
+        if(p.t>.45){p.dead=true;continue}
+        if(!p._localHit&&!P.dead){
+          const growth=Math.min(1,p.t/.08+.2),fade=p.t<.3?1:Math.max(0,1-(p.t-.3)/.15),body=pRect(P);
+          let contact=false;
+          if(p.k==='gchain'){const h=(p.low?40:96)*growth*fade;contact=ov({x:p.x-3,y:GY-h-6,w:6,h:h+6},body)}
+          else for(let i=-2;i<=2&&!contact;i++){const h=(i===0?64:i%2?34:46)*growth*fade;contact=ov({x:p.x+i*(p.r*.4)-4,y:GY-h,w:8,h},body)}
+          if(contact&&hurtPlayer(p.dmg,p.x,{heavy:1}))p._localHit=true;
+        }
         continue}
       case'vzone':{ /* coluna do vazio: aviso no chão, golpe, resíduo */
         p.t+=dt;if(p.t<0)continue;
@@ -15574,7 +15590,7 @@ function mpSafeCopy(v,depth=0,seen=new WeakSet()){
   if(v instanceof Set)return [];
   const out={};
   for(const k of Object.keys(v)){
-    if(['_c23act','owner','tgt','shielder','set','socket','_listeners','_nx','_ny','_sa','_fresh'].includes(k))continue;
+    if(['_c23act','_localHit','owner','tgt','shielder','set','socket','_listeners','_nx','_ny','_sa','_fresh'].includes(k))continue;
     const x=mpSafeCopy(v[k],depth+1,seen);if(x!==undefined)out[k]=x;
   }
   return out;
