@@ -491,3 +491,135 @@ test('direção automática escolhe inimigo visível em vez de alvo atrás de pa
   });
   assert.deepEqual(result,{blocked:{quick:1,heavy:1,chain:1},open:-1});await page.close();
 });
+test('paredes bloqueiam golpes e arpão, mas podem ser quebradas',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();
+    Object.assign(R.P,{x:300,y:GY,f:1,onGround:true,act:null});
+    const wall={x:315,y:GY-60,w:4,h:60,hp:2,secret:true},enemy=spawnEnemy('soldier',338,{rise:0,active:true});
+    R.solids=[wall];const hp=enemy.hp;
+    const hits=strike('quick',1,new Set()),wallHp=wall.hp;
+    const action={spider:false};resolveChain(action);
+    const blocked={hits,wallHp,hp:enemy.hp,tip:action.tip};
+    wall.dead=true;enemy.invuln=0;const open=strike('quick',1,new Set());
+    return {hp,blocked,open,remaining:enemy.hp};
+  });
+  assert.equal(result.blocked.hits,0);assert.equal(result.blocked.wallHp,1);assert.equal(result.blocked.hp,result.hp);
+  assert.equal(result.open,1);assert.ok(result.remaining<result.hp);await page.close();
+});
+test('obstáculo baixo não bloqueia a parte do golpe acima dele',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();Object.assign(R.P,{x:300,y:GY,f:1,onGround:true});
+    R.solids=[{x:315,y:GY-8,w:4,h:8}];const enemy=spawnEnemy('soldier',338,{rise:0,active:true});const hp=enemy.hp;
+    return {hits:strike('quick',1,new Set()),before:hp,after:enemy.hp};
+  });
+  assert.equal(result.hits,1);assert.ok(result.after<result.before);await page.close();
+});
+test('obstáculo bloqueia golpes para a esquerda e libera depois de removido',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();Object.assign(R.P,{x:300,y:GY,f:-1,onGround:true});
+    const wall={x:282,y:GY-60,w:4,h:60};R.solids=[wall];const enemy=spawnEnemy('soldier',262,{rise:0,active:true}),hp=enemy.hp;
+    const blocked=strike('quick',1,new Set());wall.dead=true;const open=strike('quick',1,new Set());
+    return {blocked,open,before:hp,after:enemy.hp};
+  });
+  assert.equal(result.blocked,0);assert.equal(result.open,1);assert.ok(result.after<result.before);await page.close();
+});
+test('arpão triplo atinge alvos livres sem puxar inimigos atrás de parede',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    SAVE.skills.ch3=1;startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();Object.assign(R.P,{x:300,y:GY,f:1,onGround:true});
+    R.solids=[{x:350,y:GY-60,w:4,h:60}];const first=spawnEnemy('soldier',330,{rise:0,active:true}),second=spawnEnemy('soldier',375,{rise:0,active:true});
+    const hp1=first.hp,hp2=second.hp;resolveChain({spider:false});return {first:first.hp<hp1,second:second.hp===hp2};
+  });
+  assert.deepEqual(result,{first:true,second:true});await page.close();
+});
+test('golpe em inimigo invulnerável não gera falso impacto nem consome o alvo',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();Object.assign(R.P,{x:300,y:GY,f:1,onGround:true,vx:80});
+    const enemy=spawnEnemy('soldier',330,{rise:0,active:true});enemy.invuln=1;R.hitstop=0;const hp=enemy.hp,set=new Set();
+    const hits=strike('quick',1,set);return {hits,stop:R.hitstop,hp:enemy.hp,originalHp:hp,marked:set.has(enemy),vx:R.P.vx};
+  });
+  assert.equal(result.hits,0);assert.equal(result.stop,0);assert.equal(result.hp,result.originalHp);assert.equal(result.marked,false);assert.equal(result.vx,80);await page.close();
+});
+test('convidado envia tentativa ao anfitrião mesmo com invulnerabilidade no snapshot',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();Object.assign(R.P,{x:300,y:GY,f:1,onGround:true});
+    const enemy=spawnEnemy('soldier',330,{rise:0,active:true});enemy.invuln=1;enemy.netId=123;
+    MP.mode='coop';MP.role='guest';MP.room='TEST';MP.socket={};MP.connected=true;NET.active=true;NET.member=true;NET.actions=[];
+    const hits=strike('quick',1,new Set());const queued=NET.actions.map(a=>a.kind);
+    MP.socket=null;MP.connected=false;NET.active=false;return {hits,queued};
+  });
+  assert.deepEqual(result,{hits:1,queued:['combat-hit']});await page.close();
+});
+test('Passo de Brasa só concede ataque pelas costas quando atravessa o alvo',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();R.st.pits=[];
+    const enemy=spawnEnemy('soldier',340,{rise:0,active:true});enemy.invuln=10;
+    function run(wall,lock){R.solids=wall?[{x:320,y:GY-60,w:4,h:60}]:[];R.lock=lock;Object.assign(R.P,{x:300,y:GY,f:1,onGround:true,vy:0,backstab:0,act:null});doTele();return {x:R.P.x,f:R.P.f,backstab:R.P.backstab}}
+    return {wall:run(true,null),edge:run(false,{min:200,max:350}),open:run(false,null)};
+  });
+  assert.equal(result.wall.f,1);assert.equal(result.wall.backstab,0);assert.ok(result.wall.x<340);
+  assert.equal(result.edge.f,1);assert.equal(result.edge.backstab,0);assert.ok(result.edge.x<=340);
+  assert.equal(result.open.f,-1);assert.ok(result.open.backstab>0);assert.ok(result.open.x>340);await page.close();
+});
+test('Passo de Brasa não atravessa o limite da arena ao tentar evitar poço',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];R.solids=[];R.lock={min:200,max:350};R.st.pits=[[325,50]];
+    Object.assign(R.P,{x:300,y:GY,f:1,onGround:true,vy:0,backstab:0,act:null});doTele();
+    return {x:R.P.x,inPit:pitAt(R.P.x)};
+  });
+  assert.ok(result.x<=340);assert.equal(result.inPit,false);await page.close();
+});
+test('Passo de Brasa mantém direção correta à esquerda e atravessa poço seguro',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();R.st.pits=[];
+    const enemy=spawnEnemy('soldier',260,{rise:0,active:true});enemy.invuln=10;
+    function run(wall){R.solids=wall?[{x:278,y:GY-60,w:4,h:60}]:[];Object.assign(R.P,{x:300,y:GY,f:-1,onGround:true,vy:0,backstab:0,act:null});doTele();return {x:R.P.x,f:R.P.f,backstab:R.P.backstab}}
+    const blocked=run(true),open=run(false);
+    R.E=[];R.solids=[];R.st.pits=[[320,40]];Object.assign(R.P,{x:300,y:GY,f:1,onGround:true,vy:0,backstab:0,act:null});doTele();
+    return {blocked,open,pit:{x:R.P.x,inside:pitAt(R.P.x)}};
+  });
+  assert.equal(result.blocked.f,-1);assert.equal(result.blocked.backstab,0);assert.ok(result.blocked.x>260);
+  assert.equal(result.open.f,1);assert.ok(result.open.backstab>0);assert.ok(result.open.x<260);
+  assert.ok(result.pit.x>360);assert.equal(result.pit.inside,false);await page.close();
+});
+test('arpão não puxa inimigo invulnerável no jogo local',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];Input.clear();Object.assign(R.P,{x:300,y:GY,f:1,onGround:true});
+    const e=spawnEnemy('soldier',330,{rise:0,active:true});e.invuln=1;const hp=e.hp;
+    resolveChain({spider:false});return {hp:e.hp,originalHp:hp,pull:e.pull,stun:e.stun};
+  });
+  assert.equal(result.hp,result.originalHp);assert.equal(result.pull,null);assert.equal(result.stun,0);await page.close();
+});
+test('anfitrião respeita habilidades do convidado ao puxar inimigo grande',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];
+    MP.mode='coop';MP.role='host';MP.remote={x:250};
+    const e=spawnEnemy('brute',350,{rise:0,active:true});e.netId=123;
+    const hit=opts=>mpApplyRemoteHit({enemyId:123,base:5,fromX:250,options:{src:'chain',kx:0,stun:.5,...opts}});
+    hit({chainPullBig:false,chainLaunch:false});const without=e.pull;
+    hit({chainPullBig:true,chainLaunch:true});const withSkill={pull:!!e.pull,tx:e.pull?.tx,vy:e.vy,airT:e.airT};
+    e.pull=null;e.invuln=1;const hp=e.hp;hit({chainPullBig:true,chainLaunch:true});const immune={pull:e.pull,hp:e.hp,originalHp:hp};
+    return {without,withSkill,immune};
+  });
+  assert.equal(result.without,null);assert.equal(result.withSkill.pull,true);assert.ok(result.withSkill.tx<350);assert.equal(result.withSkill.vy,-190);assert.equal(result.withSkill.airT,1.1);
+  assert.equal(result.immune.pull,null);assert.equal(result.immune.hp,result.immune.originalHp);await page.close();
+});
+test('anfitrião não aplica puxão remoto em alvos ocultos, em ascensão ou invulneráveis',async()=>{
+  const page=await newPage();
+  const result=await page.evaluate(()=>{
+    startArea(0,{fresh:true});R.state='play';R.dlg=null;R.E=[];R.PR=[];MP.mode='coop';MP.role='host';MP.remote={x:250};
+    function run(kind,changes){const e=spawnEnemy(kind,350,{rise:0,active:true});e.netId=100+R.E.length;Object.assign(e,changes);mpApplyRemoteHit({enemyId:e.netId,base:5,fromX:250,options:{src:'chain',chainPullBig:true}});return !!e.pull}
+    return {hidden:run('assassin',{st:'hide'}),rising:run('soldier',{rise:1}),immune:run('soldier',{invuln:1})};
+  });
+  assert.deepEqual(result,{hidden:false,rising:false,immune:false});await page.close();
+});

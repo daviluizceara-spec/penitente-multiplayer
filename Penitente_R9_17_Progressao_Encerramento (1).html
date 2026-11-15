@@ -9291,10 +9291,11 @@ function respawn(){
 }
 
 /* ---------- dano aos inimigos ---------- */
+function guestDeferredHit(e){return typeof MP!=='undefined'&&MP.mode==='coop'&&MP.role==='guest'&&MP.socket&&MP.connected&&!MP.remoteApplying&&e&&e.netId}
 function hitEnemy(e,base,o={}){
   /* O convidado pede ao anfitrião para aplicar o dano; o anfitrião é a autoridade dos inimigos. */
-  if(typeof MP!=='undefined'&&MP.mode==='coop'&&MP.role==='guest'&&MP.socket&&MP.connected&&!MP.remoteApplying&&e&&e.netId){
-    const safe={};for(const k of ['src','kx','ky','stun','quiet','fromX','noKb','heavy','dot','finisher'])if(o[k]!==undefined&&['string','number','boolean'].includes(typeof o[k]))safe[k]=o[k];
+  if(guestDeferredHit(e)){
+    const safe={};for(const k of ['src','kx','ky','stun','quiet','fromX','noKb','heavy','dot','finisher','chainPullBig','chainLaunch'])if(o[k]!==undefined&&['string','number','boolean'].includes(typeof o[k]))safe[k]=o[k];
     mpQueueAction('combat-hit',{code:MP.room,enemyId:e.netId,base:Number(base)||0,options:safe,fromX:R&&R.P?R.P.x:0});
     return 0;
   }
@@ -9456,6 +9457,17 @@ function nearestFoe(r,vertical=null,filter=null){
   }
   return b;
 }
+/* A barreira bloqueia o ataque apenas se cobrir toda a parte atingível do alvo. */
+function meleePathOpen(box,target){
+  const x=R.P.x,near=target.x>x?target.x:target.x+target.w<x?target.x+target.w:x;
+  const top=Math.max(box.y,target.y),bottom=Math.min(box.y+box.h,target.y+target.h);
+  for(const wall of R.solids){
+    if(wall.dead||wall.cw||wall.y>top||wall.y+wall.h<bottom)continue;
+    if(near>x&&wall.x>=x&&wall.x+wall.w<=near)return false;
+    if(near<x&&wall.x+wall.w<=x&&wall.x>=near)return false;
+  }
+  return true;
+}
 function strike(kind,n,set){
   const P=R.P,S=R.S,heavy=kind==='heavy';
   const w=heavy?58:40,h=heavy?58:48;
@@ -9467,7 +9479,9 @@ function strike(kind,n,set){
   let hits=0;
   for(const e of R.E){
     if(!enemyTargetable(e)||e.dead||e.rise>0||set.has(e))continue;
-    if(ov(box,eRect(e))){
+    if(e.invuln>0&&!guestDeferredHit(e))continue;
+    const target=eRect(e);
+    if(ov(box,target)&&meleePathOpen(box,target)){
       set.add(e);
       const d=hitEnemy(e,S.sword*mul,{src:heavy?'heavy':'sword',kx:heavy?250:(n===3?190:95),ky:heavy||n===3?(P.onGround?120:0):0,stun:heavy?.7:(n===3?.45:.28)});
       hits++;
@@ -9532,15 +9546,16 @@ function resolveChain(a){
   const P=R.P,S=R.S,f=P.f,range=S.range;
   if(a.spider){resolveSpiderWeb(a);return;}
   const box={x:f>0?P.x:P.x-range,y:P.y-52,w:range,h:60};
-  let ts=R.E.filter(e=>chainTargetable(e)&&ov(box,eRect(e))).sort((x,y)=>Math.abs(x.x-P.x)-Math.abs(y.x-P.x));
+  let ts=R.E.filter(e=>{const target=eRect(e);return chainTargetable(e)&&ov(box,target)&&meleePathOpen(box,target)}).sort((x,y)=>Math.abs(x.x-P.x)-Math.abs(y.x-P.x));
   ts=ts.slice(0,S.has('ch3')?3:1);
   a.done=true;
   if(!ts.length){P.cdChain=.9*S.cdMul;a.tip=range;return}
   a.tip=Math.abs(ts[0].x-P.x);
   P.cdChain=2.4*S.cdMul;
   for(const e of ts){
-    const T=ET[e.type];
-    hitEnemy(e,S.chain*.9,{src:'chain',kx:0,stun:T.big?.5:1,noKb:false});
+    const T=ET[e.type],immune=e.invuln>0&&!guestDeferredHit(e);
+    hitEnemy(e,S.chain*.9,{src:'chain',kx:0,stun:T.big?.5:1,noKb:false,chainPullBig:S.has('ch2'),chainLaunch:S.has('ch4')});
+    if(immune)continue;
     burst(e.x,e.y-e.h/2,10,100,['#c8c8d0','#fff','#ffb02e'],{add:1,life:.5});
     if(T.boss||(T.big&&!S.has('ch2'))){
       P.dash={dir:sgn(e.x-P.x),tx:e.x-sgn(e.x-P.x)*(e.w/2+14),t:.3};
@@ -9561,12 +9576,15 @@ function doTele(){
   if(P.onGround&&P.y>=GY-1&&pitAt(dest)){const pit=R.st.pits.find(p=>dest>=p[0]&&dest<=p[0]+p[1]);dest=f>0?pit[0]+pit[1]+6:pit[0]-6}
   for(const s of R.solids){if(!s.dead&&!s.cw&&P.y>s.y+1&&P.y-P.h<s.y+s.h){
     if(f>0&&P.x<s.x&&dest>s.x-8)dest=s.x-8;else if(f<0&&P.x>s.x+s.w&&dest<s.x+s.w+8)dest=s.x+s.w+8}}
+  // Evitar um poço não pode levar o destino para fora da área permitida.
+  dest=clamp(dest,bmin,bmax);
+  if(P.onGround&&P.y>=GY-1&&pitAt(dest)&&!pitAt(P.x))dest=P.x;
   const x0=Math.min(P.x,dest)-6,x1=Math.max(P.x,dest)+6,box={x:x0,y:P.y-46,w:x1-x0,h:50};
   burst(P.x,P.y-20,22,100,FIRE,{add:1,life:.8});ring(P.x,P.y-20,22,'255,140,40',.35);
   if(S.has('fl1'))R.trail.push({x:x0,w:x1-x0,t:1.8,tk:0});
   for(const e of R.E){if(e.active&&!e.dead&&e.rise<=0&&ov(box,eRect(e)))hitEnemy(e,S.fire*.55,{src:'fire',kx:70,stun:.2,quiet:1})}
   P.x=dest;P.inv=Math.max(P.inv,.32);P.vy=Math.min(P.vy,0);
-  if(back){P.f=-f;P.backstab=1.5;txt(P.x,P.y-52,'ATRÁS!','#c8a0ff',1)}
+  if(back&&(dest-back.x)*f>=(back.w+P.w)/2){P.f=-f;P.backstab=1.5;txt(P.x,P.y-52,'ATRÁS!','#c8a0ff',1)}
   burst(P.x,P.y-20,22,110,FIRE,{add:1,life:.8});ring(P.x,P.y-20,30,'255,170,60',.4);
   if(S.has('sp4')){const bx={x:P.x-36,y:P.y-50,w:72,h:56};for(const e of R.E)if(e.active&&!e.dead&&e.rise<=0&&ov(bx,eRect(e)))hitEnemy(e,S.fire*.6,{src:'fire',kx:140,stun:.3,quiet:1});ring(P.x,P.y-20,40,'255,120,30',.4)}
   Aud.play('tele');shake(1.2);
@@ -15775,9 +15793,17 @@ function mpApplyRemoteHit(d){
   if(Number.isFinite(remoteX)&&Math.abs(remoteX-e.x)>480)return;
   const safeBase=clamp(+d.base||0,0,Math.min(250,(R.S.maxHp||1000)*.22));
   if(!safeBase)return;
+  const options=d.options||{},canChainPull=chainTargetable(e)&&!(e.invuln>0);
   MP.remoteApplying=true;
-  try{hitEnemy(e,safeBase,Object.assign({},d.options||{},{fromX:Number.isFinite(remoteX)?remoteX:(Number.isFinite(+d.fromX)?+d.fromX:(d.options||{}).fromX)}))}
+  try{hitEnemy(e,safeBase,Object.assign({},options,{fromX:Number.isFinite(remoteX)?remoteX:(Number.isFinite(+d.fromX)?+d.fromX:options.fromX)}))}
   finally{MP.remoteApplying=false}
+  // O anfitrião aplica o puxão para que ele seja incluído no próximo estado do mundo.
+  const T=ET[e.type],reported=typeof d.fromX==='number'&&Number.isFinite(d.fromX)?d.fromX:NaN;
+  const origin=Number.isFinite(reported)&&(!Number.isFinite(remoteX)||Math.abs(reported-remoteX)<160)?reported:remoteX;
+  if(options.src==='chain'&&canChainPull&&!e.dead&&T&&!T.boss&&(!T.big||options.chainPullBig===true)&&Number.isFinite(origin)){
+    const dir=sgn(e.x-origin);e.pull={tx:origin+dir*(24+e.w/2),t:.22};e.st='stun';e.stun=Math.max(e.stun,.9);e.guard=false;e.tel=null;
+    if(options.chainLaunch===true){e.vy=-190;e.onGround=false;e.airT=1.1;txt(e.x,e.y-e.h-18,'LANÇADO','#9ff0ff',.9)}
+  }
 }
 
 function mpUpdateEnemyForRemote(e,dt){

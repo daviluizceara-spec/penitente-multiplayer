@@ -29,13 +29,34 @@ test('dois navegadores do jogo criam sala e concluem a sincronização cooperati
     assert.equal(await guest.evaluate(()=>R.idx),await host.evaluate(()=>R.idx));
     const enemy=await host.evaluate(()=>{
       R.state='play';R.dlg=null;R.card=null;R.E=[];R.P.x=200;R.P.inv=10;
+      R.solids=[{x:265,y:GY-60,w:4,h:60}];
       const e=spawnEnemy('soldier',280,{rise:0,active:true});e.stun=10;MP.needFull=true;MP.lastWorld=0;
       return {id:e.netId,hp:e.hp};
     });
-    await guest.waitForFunction(id=>R.E.some(e=>e.netId===id),enemy.id,{timeout:5000});
+    await guest.waitForFunction(id=>R.E.some(e=>e.netId===id)&&R.solids.some(s=>s.x===265&&!s.dead),enemy.id,{timeout:5000});
     await guest.evaluate(()=>{R.state='play';R.dlg=null;R.P.x=250;R.P.y=GY;R.P.f=1;R.P.inv=10;Input.clear()});
+    await guest.keyboard.down('KeyJ');await guest.waitForTimeout(120);await guest.keyboard.up('KeyJ');await guest.waitForTimeout(500);
+    assert.equal(await host.evaluate(id=>R.E.find(e=>e.netId===id).hp,enemy.id),enemy.hp);
+    await host.evaluate(()=>{R.solids[0].dead=true;MP.needFull=true;MP.lastWorld=0});
+    await guest.waitForFunction(()=>R.solids.every(s=>s.x!==265||s.dead),null,{timeout:5000});
+    await guest.evaluate(()=>{R.P.x=250;R.P.f=1;Input.clear()});
     await guest.keyboard.down('KeyJ');await guest.waitForTimeout(120);await guest.keyboard.up('KeyJ');
     await host.waitForFunction(data=>{const e=R.E.find(q=>q.netId===data.id);return e&&e.hp<data.hp},enemy,{timeout:5000});
+    const chainEnemy=await host.evaluate(()=>{
+      R.E=[];const e=spawnEnemy('soldier',350,{rise:0,active:true});e.stun=10;MP.needFull=true;MP.lastWorld=0;return {id:e.netId,x:e.x,hp:e.hp};
+    });
+    await guest.waitForFunction(id=>R.E.some(e=>e.netId===id),chainEnemy.id,{timeout:5000});
+    await guest.evaluate(()=>{R.P.x=250;R.P.y=GY;R.P.f=1;R.P.act=null;R.P.cdChain=0;Input.clear()});
+    await guest.waitForTimeout(150);await guest.keyboard.press('KeyL');
+    await host.waitForFunction(data=>{const e=R.E.find(q=>q.netId===data.id);return e&&e.hp<data.hp},chainEnemy,{timeout:5000});
+    await host.waitForFunction(data=>{const e=R.E.find(q=>q.netId===data.id);return e&&e.x<data.x-5},chainEnemy,{timeout:5000});
+    const bigEnemy=await host.evaluate(()=>{
+      R.E=[];const e=spawnEnemy('brute',350,{rise:0,active:true});e.stun=10;MP.needFull=true;MP.lastWorld=0;return {id:e.netId,x:e.x};
+    });
+    await guest.waitForFunction(id=>R.E.some(e=>e.netId===id),bigEnemy.id,{timeout:5000});
+    await guest.evaluate(()=>{SAVE.skills.ch2=1;SAVE.skills.ch4=1;R.S=calcStats();R.P.x=250;R.P.y=GY;R.P.f=1;R.P.act=null;R.P.cdChain=0;Input.clear()});
+    await guest.waitForTimeout(150);await guest.keyboard.press('KeyL');
+    await host.waitForFunction(data=>{const e=R.E.find(q=>q.netId===data.id);return e&&e.x<data.x-5&&e.airT>0},bigEnemy,{timeout:5000});
     const guestId=await guest.evaluate(()=>MP.socket.id);
     await guest.evaluate(()=>{MP.socket.io.engine.close()});
     await guest.waitForFunction(()=>NET.recover,null,{timeout:5000});
